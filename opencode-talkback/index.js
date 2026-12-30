@@ -397,7 +397,8 @@ export default {
         try {
           if (text.trim() === '') throw new Error('Text is empty')
           if (text.length > MAX_CHARACTERS) throw new Error(`Text exceeds ${MAX_CHARACTERS} characters for one TTS request`)
-          const forceAndika = requestedVoice === 'andika' || engine === 'andika'
+          // An explicit voice from the GUI (v0-v3 or "andika") overrides the default engine in tts.json.
+          const forceAndika = requestedVoice === 'andika' || (engine === 'andika' && requestedVoice === '')
           if (!forceAndika) {
             try {
               const wav = await worker.synthesize(text, requestedVoice || voiceDefault, call?.signal)

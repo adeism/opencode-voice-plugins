@@ -147,7 +147,15 @@ module.exports = plugin.defineWindow((ctx) => {
     const language = typeof options.language === "string" && options.language ? options.language : "id";
     const optionMic = typeof options.microphone === "string" ? options.microphone : "";
     const microphone = Store.Value("microphone", "");
+    const ttsSelection = Store.Value("tts", "auto");
     const debugFlag = Store.Value("debug", false);
+    const TTS_OPTIONS = [
+        { value: "auto", label: "Automatic (follow tts.json)", description: "Use the engine configured in ~/.local/share/opencode/voice/tts.json" },
+        { value: "pocket:v0", label: "Pocket TTS Indonesian — Voice v0", description: "Local neural TTS (CPU), CC-BY-4.0" },
+        { value: "pocket:v1", label: "Pocket TTS Indonesian — Voice v1", description: "Local neural TTS (CPU), CC-BY-4.0" },
+        { value: "pocket:v3", label: "Pocket TTS Indonesian — Voice v3", description: "Local neural TTS (CPU), CC-BY-4.0" },
+        { value: "andika", label: "Windows built-in — Microsoft Andika (id-ID)", description: "Windows WinRT TTS voice, fast and light" },
+    ];
     const changed = ctx.CreateSignal();
 
     let active = false;
@@ -512,7 +520,12 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     async function synthesizeChunk(text) {
-        const out = await rpc("talkback", "synthesize", { text });
+        const request = { text };
+        const selected = ttsSelection.Get();
+        if (typeof selected === "string" && selected !== "" && selected !== "auto") {
+            request.voice = selected.startsWith("pocket:") ? selected.slice("pocket:".length) : selected;
+        }
+        const out = await rpc("talkback", "synthesize", request);
         if (!out || out.ok === false) throw new Error((out && out.error) || "Local text-to-speech failed");
         if (typeof out.audioBase64 !== "string" || out.audioBase64.length === 0) {
             throw new Error("Local text-to-speech returned no audio.");
@@ -874,6 +887,30 @@ module.exports = plugin.defineWindow((ctx) => {
                 microphone.Set(picked);
                 const chosen = optionsList.find((o) => o.value === picked);
                 Toast.Success("Talkback", `Microphone: ${chosen ? chosen.label : picked || "System default"}`);
+            } catch (error) {
+                showNotice(error);
+            }
+        },
+    });
+
+    ctx.AddCommand({
+        id: "tts",
+        title: "Talkback: Choose TTS voice",
+        description: "Pick Pocket TTS Indonesian (local neural) or the Windows built-in voice",
+        keywords: "talkback tts voice engine pocket andika windows speech",
+        section: "general",
+        run: async () => {
+            try {
+                const current = ttsSelection.Get() || "auto";
+                const picked = await Dialog.SelectAsync({
+                    title: "TTS voice for Talkback",
+                    value: current,
+                    options: TTS_OPTIONS,
+                });
+                if (picked === null || picked === undefined) return;
+                ttsSelection.Set(picked);
+                const chosen = TTS_OPTIONS.find((o) => o.value === picked);
+                Toast.Success("Talkback", `TTS: ${chosen ? chosen.label : picked}`);
             } catch (error) {
                 showNotice(error);
             }

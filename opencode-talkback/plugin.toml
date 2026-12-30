@@ -15,3 +15,7 @@ scope = "global"
 [[stores]]
 name = "debug"
 scope = "global"
+
+[[stores]]
+name = "tts"
+scope = "global"

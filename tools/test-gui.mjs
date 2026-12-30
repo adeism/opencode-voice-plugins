@@ -240,6 +240,7 @@ async function testTalkbackGui() {
   const requestCalls = []
   const played = []
   const spokenTexts = []
+  const spokenVoices = []
   const toasts = makeToast()
   const wav = makeFakeWav(0.5)
   const userMessage = { id: 'msg_user', type: 'user', text: 'halo', time: { created: 0 } }
@@ -316,6 +317,7 @@ async function testTalkbackGui() {
       }
       if (id === 'talkback' && method === 'synthesize') {
         spokenTexts.push(input.text)
+        spokenVoices.push(input.voice)
         return { ok: true, json: { output: { ok: true, mime: 'audio/wav', audioBase64: Buffer.from(wav).toString('base64') } } }
       }
       throw new Error(`unexpected rpc ${id}.${method}`)
@@ -358,7 +360,7 @@ async function testTalkbackGui() {
       Agent: () => 'build',
       Directory: () => 'C:\\work',
     },
-    Dialog: { async SelectAsync() { return null } },
+    Dialog: { async SelectAsync() { return 'pocket:v1' } },
     Server: server,
     Sessions: { Routed: () => ({ id: 'ses_test' }) },
     Store: makeStore({}),
@@ -366,9 +368,12 @@ async function testTalkbackGui() {
     Toast: toasts,
     App: { Announce() {} },
   }
-  const { ctx, slots } = makeWindowContext(services, { language: 'id' })
+  const { ctx, slots, commands } = makeWindowContext(services, { language: 'id' })
   setup(ctx)
   assert.equal(slots.length, 1)
+  const ttsCommand = commands.find((c) => c.id === 'tts')
+  assert.ok(ttsCommand, 'Talkback should expose a TTS voice picker command')
+  await ttsCommand.run()
   const view = { Memo: (_key, _version, build) => build(), Handler: (fn) => fn }
   const button = () => slots[0].render(view, { sessionId: 'ses_test', compact: false })
   assert.equal(button().icon, 'talkback')
@@ -391,6 +396,7 @@ async function testTalkbackGui() {
   assert.equal(played[0].mime, 'audio/wav')
   assert.ok(requestCalls.some((c) => c.method === 'POST' && c.p.endsWith('/prompt') && c.body.text === 'halo' && c.body.delivery === 'queue'))
   assert.deepEqual(spokenTexts, ['Selesai dari OpenCode.'])
+  assert.deepEqual(spokenVoices, ['v1'], 'the chosen TTS voice should be sent to the talkback RPC')
 
   // It should start listening again for the next utterance.
   const waitListen = Date.now() + 3000
