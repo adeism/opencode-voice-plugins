@@ -1,0 +1,17 @@
+{
+  "name": "opencode-talkback",
+  "version": "0.1.0",
+  "description": "Hands-free Talkback for OpenCode Desktop: local TinyASR dictation, automatic send, and spoken replies with the Windows Indonesian voice.",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./index.js",
+    "./gui-experimental": "./plugin.toml"
+  },
+  "files": [
+    "index.js",
+    "tts-andika.ps1",
+    "plugin.toml",
+    "gui.js"
+  ]
+}

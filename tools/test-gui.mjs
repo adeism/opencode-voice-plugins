@@ -1,0 +1,480 @@
+/**
+ * Offline smoke tests for the OpenCode Desktop GUI halves using a small mock host.
+ * Run: node tools/test-gui.mjs
+ */
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import vm from 'node:vm'
+import { fileURLToPath } from 'node:url'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function loadGui(rel) {
+  const file = path.join(ROOT, rel)
+  let definition = null
+  const plugin = {
+    defineWindow(setup) {
+      definition = setup
+      return { kind: 'window' }
+    },
+  }
+  const ui = new Proxy({}, {
+    get: (_target, prop) => (props) => ({ type: String(prop), ...props }),
+  })
+  const module = { exports: {} }
+  const task = {
+    spawn(callback, ...args) {
+      Promise.resolve()
+        .then(() => callback(...args))
+        .catch((error) => console.error('[task.spawn]', error))
+      return { cancel() {} }
+    },
+    wait(seconds) {
+      return sleep(Math.max(0, Number(seconds) || 0) * 1000)
+    },
+  }
+  const sandbox = {
+    require: (id) => {
+      if (id === '@opencode/plugin') return plugin
+      if (id === '@opencode/ui') return ui
+      throw new Error(`unexpected require: ${id}`)
+    },
+    module,
+    exports: module.exports,
+    console,
+    task,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    Date,
+    Math,
+    JSON,
+    Promise,
+    Error,
+    Object,
+    Array,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    isFinite,
+    Uint8Array,
+    Float32Array,
+    Uint32Array,
+  }
+  vm.createContext(sandbox)
+  new vm.Script(fs.readFileSync(file, 'utf8'), { filename: file }).runInContext(sandbox)
+  assert.equal(module.exports.kind, 'window')
+  assert.equal(typeof definition, 'function')
+  return definition
+}
+
+function makeSignal() {
+  let version = 0
+  const listeners = new Set()
+  return {
+    Fire() {
+      version += 1
+      for (const cb of [...listeners]) {
+        try { cb() } catch (error) { console.error(error) }
+      }
+    },
+    Version() { return version },
+    Connect(cb) {
+      listeners.add(cb)
+      return { Connected: true, Disconnect() { listeners.delete(cb) } }
+    },
+  }
+}
+
+function makeStore(initial = {}) {
+  const values = { ...initial }
+  return {
+    Value(name, fallback) {
+      if (!(name in values)) values[name] = fallback
+      return {
+        Get: () => values[name],
+        Set: (value) => { values[name] = value },
+        Version: () => 0,
+      }
+    },
+  }
+}
+
+function makeToast() {
+  const toasts = []
+  return {
+    toasts,
+    Info: (title, description) => toasts.push({ type: 'info', title, description }),
+    Success: (title, description) => toasts.push({ type: 'success', title, description }),
+    Error: (title, description) => toasts.push({ type: 'error', title, description }),
+  }
+}
+
+function makeWindowContext(services, options = {}) {
+  const slots = []
+  const commands = []
+  const ctx = {
+    options,
+    CreateSignal: makeSignal,
+    GetService: (name) => {
+      if (!(name in services)) throw new Error(`missing service ${name}`)
+      return services[name]
+    },
+    AddSlot: (spec) => { slots.push(spec); return { Refresh() {} } },
+    AddCommand: (spec) => { commands.push(spec); return { Refresh() {} } },
+    Disposing: { Connect: () => ({ Disconnect() {} }) },
+  }
+  return { ctx, slots, commands }
+}
+
+function makeFakeWav(seconds = 0.4) {
+  const samples = Math.floor(16000 * seconds)
+  const bytes = new Uint8Array(44 + samples * 2)
+  const view = new DataView(bytes.buffer)
+  const write = (at, text) => { for (let i = 0; i < text.length; i += 1) bytes[at + i] = text.charCodeAt(i) }
+  write(0, 'RIFF'); view.setUint32(4, bytes.length - 8, true); write(8, 'WAVE'); write(12, 'fmt ')
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true)
+  view.setUint32(24, 16000, true); view.setUint32(28, 32000, true)
+  view.setUint16(32, 2, true); view.setUint16(34, 16, true); write(36, 'data')
+  view.setUint32(40, samples * 2, true)
+  return bytes
+}
+
+/* ------------------------------------------------------------------ voice input GUI test */
+
+async function testTinyAsrGui() {
+  const setup = loadGui('opencode-tinyasr-voice/gui.js')
+  const inserted = []
+  const rpcCalls = []
+  let captureStarted = 0
+  const toasts = makeToast()
+  const wav = makeFakeWav(0.5)
+  let rpcReady = false
+  const services = {
+    Audio: {
+      async StartCaptureAsync() {
+        captureStarted += 1
+        return {
+          Cancel() {},
+          async StopAsync() { return wav },
+        }
+      },
+      async ListInputDevicesAsync() { return [{ id: 'mic-1', name: 'Test mic', isDefault: true }] },
+    },
+    Composer: {
+      Text: () => 'tolong ',
+      Selection: () => ({ start: 7, stop: 7 }),
+      InsertText: (text) => inserted.push(text),
+    },
+    Dialog: { async SelectAsync() { return 'mic-1' } },
+    Server: {
+      IsLive: () => true,
+      EncodeUri: encodeURIComponent,
+      async RpcAsync(id, method, input) {
+        rpcCalls.push({ id, method, input })
+        if (method === 'status') {
+          return { ok: true, json: { output: rpcReady ? { ready: true, phase: 'ready' } : { ready: false, phase: 'unprepared' } } }
+        }
+        if (method === 'prepare') {
+          rpcReady = true
+          return { ok: true, json: { output: { ready: false, phase: 'checking' } } }
+        }
+        if (method === 'transcribe') {
+          assert.equal(id, 'tinyasr')
+          assert.equal(input.format, 'wav')
+          assert.ok(input.audioBase64.length > 100)
+          return { ok: true, json: { output: { ok: true, text: 'halo dunia' } } }
+        }
+        throw new Error(`unexpected rpc ${id}.${method}`)
+      },
+    },
+    Store: makeStore({ microphone: 'mic-1' }),
+    Toast: toasts,
+    App: { Announce() {} },
+  }
+  const { ctx, slots, commands } = makeWindowContext(services, { language: 'id' })
+  setup(ctx)
+  assert.equal(slots.length, 1)
+  assert.equal(slots[0].at, 'composer.toolbar')
+  assert.ok(commands.some((c) => c.id === 'microphone'))
+
+  const view = {
+    Memo: (_key, _version, build) => build(),
+    Handler: (fn) => fn,
+  }
+  const button = () => slots[0].render(view, { sessionId: 'ses_test', compact: false })
+  assert.equal(button().text, 'Voice')
+  await button().onPress()
+  // Recording is async (startRecording runs in a background task); wait for listening state.
+  await sleep(40)
+  assert.equal(captureStarted, 1)
+  const listening = button()
+  assert.equal(listening.text, 'Stop')
+  assert.equal(listening.pressed, true)
+  await slots[0].render(view, { sessionId: 'ses_test' }).onPress()
+  await sleep(80)
+  assert.deepEqual(inserted, ['halo dunia'])
+  assert.equal(button().text, 'Voice')
+  assert.ok(rpcCalls.some((c) => c.method === 'prepare'))
+  assert.ok(toasts.toasts.some((t) => t.type === 'success'))
+  console.log('ok - tinyasr voice input GUI')
+}
+
+/* ------------------------------------------------------------------ talkback GUI test */
+
+async function testTalkbackGui() {
+  const setup = loadGui('opencode-talkback/gui.js')
+  const rpcCalls = []
+  const requestCalls = []
+  const played = []
+  const spokenTexts = []
+  const toasts = makeToast()
+  const wav = makeFakeWav(0.5)
+  const userMessage = { id: 'msg_user', type: 'user', text: 'halo', time: { created: 0 } }
+  let promptSubmittedAt = 0
+  let captureCount = 0
+  let activeFeed = null
+  let stopCount = 0
+
+  const audio = {
+    async StartCaptureAsync(opts) {
+      captureCount += 1
+      assert.equal(opts.sampleRate, 16000)
+      assert.equal(opts.channels, 1)
+      assert.equal(opts.format, 'wav')
+      const listeners = new Set()
+      let stopped = false
+      const handle = {
+        Recording: () => !stopped,
+        Level: {
+          Connect(cb) {
+            listeners.add(cb)
+            return { Connected: true, Disconnect() { listeners.delete(cb) } }
+          },
+        },
+        Cancel() {
+          stopped = true
+          if (activeFeed) clearInterval(activeFeed)
+        },
+        async StopAsync() {
+          stopped = true
+          stopCount += 1
+          if (activeFeed) clearInterval(activeFeed)
+          await sleep(30)
+          return wav
+        },
+      }
+      // Feed a deterministic RMS profile: calibration noise, then speech, then silence.
+      let tick = 0
+      activeFeed = setInterval(() => {
+        if (stopped) return
+        tick += 1
+        let level = 0.01
+        if (tick > 6 && tick <= 12) level = 0.25
+        if (tick > 12) level = 0.008
+        for (const cb of listeners) cb(level)
+      }, 60)
+      return handle
+    },
+    async PlayBytesAsync(bytes, mime) {
+      played.push({ bytes, mime })
+      await sleep(10)
+      return true
+    },
+    Stop() {},
+    StopSpeaking() {},
+    async ListInputDevicesAsync() { return [] },
+  }
+
+  const server = {
+    IsLive: () => true,
+    EncodeUri: encodeURIComponent,
+    async RpcAsync(id, method, input) {
+      rpcCalls.push({ id, method, input })
+      if (id === 'tinyasr' && method === 'status') return { ok: true, json: { output: { ready: true, phase: 'ready' } } }
+      if (id === 'tinyasr' && method === 'transcribe') {
+        assert.ok(input.audioBase64.length > 100)
+        return { ok: true, json: { output: { ok: true, text: 'halo' } } }
+      }
+      if (id === 'talkback' && method === 'synthesize') {
+        spokenTexts.push(input.text)
+        return { ok: true, json: { output: { ok: true, mime: 'audio/wav', audioBase64: Buffer.from(wav).toString('base64') } } }
+      }
+      throw new Error(`unexpected rpc ${id}.${method}`)
+    },
+    async RequestAsync(method, p, body) {
+      requestCalls.push({ method, p, body })
+      if (method === 'POST' && p.endsWith('/prompt')) {
+        promptSubmittedAt = Date.now()
+        return { ok: true, json: { data: { id: 'inbox_1' } } }
+      }
+      if (method === 'GET' && p.includes('/message')) {
+        if (!promptSubmittedAt) return { ok: true, json: { data: [] } }
+        if (Date.now() - promptSubmittedAt < 120) return { ok: true, json: { data: [] } }
+        const user = { ...userMessage, time: { created: promptSubmittedAt } }
+        if (Date.now() - promptSubmittedAt < 350) {
+          return { ok: true, json: { data: [user] } }
+        }
+        const reply = {
+          id: 'msg_reply',
+          type: 'assistant',
+          time: { created: promptSubmittedAt + 100, completed: promptSubmittedAt + 200 },
+          content: [{ type: 'reasoning', text: 'internal' }, { type: 'text', text: '**Selesai** dari [OpenCode](https://opencode.ai).' }],
+        }
+        return { ok: true, json: { data: [reply, user] } }
+      }
+      if (method === 'GET' && /\/api\/session\/[^/]+$/.test(p)) {
+        return { ok: true, json: { data: { time: { created: 0, idle: promptSubmittedAt + 250 }, outcome: 'succeeded' } } }
+      }
+      throw new Error(`unexpected request ${method} ${p}`)
+    },
+  }
+
+  const services = {
+    Audio: audio,
+    Dialog: { async SelectAsync() { return null } },
+    Server: server,
+    Sessions: { Routed: () => ({ id: 'ses_test' }) },
+    Store: makeStore({}),
+    Toast: toasts,
+    App: { Announce() {} },
+  }
+  const { ctx, slots } = makeWindowContext(services, { language: 'id' })
+  setup(ctx)
+  assert.equal(slots.length, 1)
+  const view = { Memo: (_key, _version, build) => build(), Handler: (fn) => fn }
+  const button = () => slots[0].render(view, { sessionId: 'ses_test', compact: false })
+  assert.equal(button().text, 'Talkback')
+  // Draft (no session) renders nothing.
+  assert.equal(slots[0].render(view, { sessionId: undefined }), null)
+
+  await button().onPress()
+  await sleep(50)
+  assert.match(button().text, /Listening|Writing|Thinking|Speaking|Starting/)
+
+  // Wait for the first loop to reach playback and then go back to listening.
+  const deadline = Date.now() + 7000
+  while (played.length === 0 && Date.now() < deadline) await sleep(100)
+  assert.equal(played.length, 1, 'reply should be played once')
+  assert.equal(played[0].mime, 'audio/wav')
+  assert.ok(requestCalls.some((c) => c.method === 'POST' && c.p.endsWith('/prompt') && c.body.text === 'halo' && c.body.delivery === 'queue'))
+  assert.deepEqual(spokenTexts, ['Selesai dari OpenCode.'])
+
+  // It should start listening again for the next utterance.
+  const waitListen = Date.now() + 3000
+  while (captureCount < 2 && Date.now() < waitListen) await sleep(100)
+  assert.ok(captureCount >= 2, 'should listen again after speaking')
+
+  // Toggle off.
+  await button().onPress()
+  await sleep(120)
+  assert.equal(button().text, 'Talkback')
+  assert.ok(!toasts.toasts.some((t) => t.type === 'error'), `unexpected error toasts: ${JSON.stringify(toasts.toasts)}`)
+  if (activeFeed) clearInterval(activeFeed)
+  console.log('ok - talkback GUI loop')
+}
+
+/* ------------------------------------------------------------------ markdown cleanup */
+
+async function testSpeechCleanup() {
+  // Exercise cleanup through the talkback synth path with a Markdown-heavy reply.
+  const setup = loadGui('opencode-talkback/gui.js')
+  const spoken = []
+  const wav = makeFakeWav(0.1)
+  const toasts = makeToast()
+  let submittedAt = 0
+  let captureCount = 0
+  const services = {
+    Audio: {
+      async StartCaptureAsync() {
+        captureCount += 1
+        const listeners = new Set()
+        let stopped = false
+        const handle = {
+          Recording: () => !stopped,
+          Level: { Connect(cb) { listeners.add(cb); return { Disconnect() {} } } },
+          Cancel() { stopped = true },
+          async StopAsync() { stopped = true; return wav },
+        }
+        let tick = 0
+        const feed = setInterval(() => {
+          if (stopped) { clearInterval(feed); return }
+          tick += 1
+          const level = tick > 6 && tick <= 9 ? 0.3 : tick > 9 ? 0.005 : 0.01
+          for (const cb of listeners) cb(level)
+        }, 30)
+        return handle
+      },
+      async PlayBytesAsync() { return true },
+      Stop() {},
+      StopSpeaking() {},
+    },
+    Dialog: {},
+    Server: {
+      IsLive: () => true,
+      EncodeUri: encodeURIComponent,
+      async RpcAsync(id, method, input) {
+        if (method === 'status') return { ok: true, json: { output: { ready: true } } }
+        if (method === 'transcribe') return { ok: true, json: { output: { ok: true, text: 'tes' } } }
+        if (method === 'synthesize') {
+          spoken.push(input.text)
+          return { ok: true, json: { output: { ok: true, mime: 'audio/wav', audioBase64: Buffer.from(wav).toString('base64') } } }
+        }
+        throw new Error(`unexpected rpc ${id}.${method}`)
+      },
+      async RequestAsync(method, p, body) {
+        if (method === 'POST' && p.endsWith('/prompt')) { submittedAt = Date.now(); return { ok: true, json: {} } }
+        if (method === 'GET' && p.includes('/message')) {
+          if (!submittedAt) return { ok: true, json: { data: [] } }
+          if (Date.now() - submittedAt < 60) return { ok: true, json: { data: [] } }
+          if (Date.now() - submittedAt < 160) return { ok: true, json: { data: [{ id: 'u', type: 'user', text: 'tes', time: { created: submittedAt } }] } }
+          return {
+            ok: true,
+            json: {
+              data: [
+                {
+                  id: 'a', type: 'assistant', time: { created: submittedAt + 10, completed: submittedAt + 20 },
+                  content: [{
+                    type: 'text',
+                    text: '# Judul\n\n**Tebal** dan [tautan](https://example.com).\n\n```js\nconst x = 1\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n- satu\n- dua',
+                  }],
+                },
+                { id: 'u', type: 'user', text: 'tes', time: { created: submittedAt } },
+              ],
+            },
+          }
+        }
+        if (method === 'GET' && /\/api\/session\/[^/]+$/.test(p)) {
+          return { ok: true, json: { data: { time: { created: 0, idle: submittedAt + 50 }, outcome: 'succeeded' } } }
+        }
+        throw new Error(`unexpected request ${method} ${p}`)
+      },
+    },
+    Sessions: { Routed: () => ({ id: 'ses_test' }) },
+    Store: makeStore({}),
+    Toast: toasts,
+    App: { Announce() {} },
+  }
+  const { ctx, slots } = makeWindowContext(services)
+  setup(ctx)
+  const view = { Memo: (_key, _version, build) => build(), Handler: (fn) => fn }
+  const button = () => slots[0].render(view, { sessionId: 'ses_test' })
+  await button().onPress()
+  const deadline = Date.now() + 6000
+  while (spoken.length === 0 && Date.now() < deadline) await sleep(80)
+  await button().onPress()
+  assert.deepEqual(spoken, ['Judul Tebal dan tautan. satu dua'])
+  console.log('ok - talkback markdown cleanup')
+}
+
+await testTinyAsrGui()
+await testTalkbackGui()
+await testSpeechCleanup()
+console.log('all GUI smoke tests passed')

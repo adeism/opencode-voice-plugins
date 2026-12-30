@@ -1,0 +1,17 @@
+# Dependencies and build output
+node_modules/
+target/
+tinyasr-helper/target/
+
+# Local test artifacts
+tmp/
+*.log
+*.tmp
+*.wav
+!vendor/**/*.wav
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

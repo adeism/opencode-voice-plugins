@@ -1,0 +1,13 @@
+id = "tinyasr-voice"
+name = "TinyASR Voice Input"
+version = "0.1.0"
+contract = "1.22"
+entry = "gui.js"
+description = "Local TinyASR dictation: click Voice in the composer toolbar, speak, click Stop, and the transcript is inserted into the prompt."
+authors = ["Ade Ismail Siregar"]
+license = "MIT"
+capabilities = ["microphone", "server-rpc"]
+
+[[stores]]
+name = "microphone"
+scope = "global"

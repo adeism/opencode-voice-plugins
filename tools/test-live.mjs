@@ -1,0 +1,66 @@
+/**
+ * Live smoke test against a running OpenCode server with both plugins loaded.
+ *   node tools/test-live.mjs
+ *
+ * Reads ~/.config/opencode/service.json, synthesizes an Indonesian sentence through the
+ * `talkback` RPC, then transcribes that WAV through the `tinyasr` RPC. Audio stays local.
+ */
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+const serviceFile = path.join(os.homedir(), '.config', 'opencode', 'service.json')
+let port = process.env.OPENCODE_PORT || 4096
+let password = process.env.OPENCODE_PASSWORD || ''
+try {
+  const service = JSON.parse(fs.readFileSync(serviceFile, 'utf8'))
+  if (service.port) port = service.port
+  if (service.password) password = service.password
+} catch {
+  /* fall back to env / defaults */
+}
+const base = (process.env.OPENCODE_SERVER || `http://127.0.0.1:${port}`).replace(/\/+$/, '')
+const headers = { 'Content-Type': 'application/json' }
+if (password) headers.Authorization = 'Basic ' + Buffer.from('opencode:' + password).toString('base64')
+
+async function rpc(id, method, input) {
+  const res = await fetch(`${base}/api/rpc/${id}/${method}`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ input: input ?? {} }),
+  })
+  const text = await res.text()
+  let json
+  try { json = JSON.parse(text) } catch { json = null }
+  if (!res.ok) throw new Error(`${id}.${method} -> HTTP ${res.status}: ${text.slice(0, 300)}`)
+  return json && json.output !== undefined ? json.output : json && json.data && json.data.output !== undefined ? json.data.output : json
+}
+
+console.log(`Server: ${base}`)
+let status = await rpc('tinyasr', 'status', {})
+console.log('tinyasr.status:', JSON.stringify(status))
+if (!status.ready) {
+  console.log('Model not ready, starting prepare…')
+  await rpc('tinyasr', 'prepare', { retry: true })
+  for (let i = 0; i < 600; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    status = await rpc('tinyasr', 'status', {})
+    if (status.ready) break
+    if (status.phase === 'failed') throw new Error(`TinyASR prepare failed: ${status.message}`)
+    if (i % 10 === 0) console.log('  ', status.phase, status.resource || '', status.completedBytes || '', '/', status.totalBytes || '')
+  }
+  if (!status.ready) throw new Error('TinyASR did not become ready in time')
+}
+
+const sentence = 'Halo, ini tes suara dari OpenCode.'
+const speech = await rpc('talkback', 'synthesize', { text: sentence })
+if (!speech || speech.ok === false) throw new Error(`Talkback TTS failed: ${speech && speech.error}`)
+const wav = Buffer.from(speech.audioBase64, 'base64')
+console.log(`talkback.synthesize: ${wav.length} bytes WAV (${speech.mime})`)
+if (wav.subarray(0, 4).toString('ascii') !== 'RIFF') throw new Error('TTS did not return a RIFF WAV')
+
+const result = await rpc('tinyasr', 'transcribe', { audioBase64: wav.toString('base64'), format: 'wav', language: 'id' })
+if (!result || result.ok === false) throw new Error(`TinyASR transcribe failed: ${result && result.error}`)
+console.log(`tinyasr.transcribe: "${result.text}" (${result.audioSeconds.toFixed(2)}s audio, ${result.inferenceSeconds.toFixed(3)}s inference)`)
+if (!/open\s*code/i.test(result.text)) throw new Error('Transcript did not contain "OpenCode"; the local voice pipeline may be misconfigured')
+console.log('live voice RPC smoke test passed')

@@ -1,0 +1,17 @@
+id = "talkback"
+name = "Talkback"
+version = "0.1.0"
+contract = "1.22"
+entry = "gui.js"
+description = "Hands-free voice conversation: auto-stop on silence, send the transcript, read the reply aloud with Microsoft Andika, then listen again."
+authors = ["Ade Ismail Siregar"]
+license = "MIT"
+capabilities = ["microphone", "server-rpc"]
+
+[[stores]]
+name = "microphone"
+scope = "global"
+
+[[stores]]
+name = "debug"
+scope = "global"

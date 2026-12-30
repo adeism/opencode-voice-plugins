@@ -1,0 +1,17 @@
+{
+  "name": "opencode-tinyasr-voice",
+  "version": "0.1.0",
+  "description": "Local TinyASR speech-to-text for OpenCode Desktop: microphone dictation and a local transcription RPC.",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./index.js",
+    "./gui-experimental": "./plugin.toml"
+  },
+  "files": [
+    "index.js",
+    "plugin.toml",
+    "gui.js",
+    "bin"
+  ]
+}
