@@ -339,10 +339,16 @@ async function testTalkbackGui() {
 
   const services = {
     Audio: audio,
+    Composer: {
+      Model: () => ({ providerId: 'test', modelId: 'model', variant: 'low' }),
+      Agent: () => 'build',
+      Directory: () => 'C:\\work',
+    },
     Dialog: { async SelectAsync() { return null } },
     Server: server,
     Sessions: { Routed: () => ({ id: 'ses_test' }) },
     Store: makeStore({}),
+    Tabs: { Open: () => 'tab_1' },
     Toast: toasts,
     App: { Announce() {} },
   }
@@ -352,8 +358,8 @@ async function testTalkbackGui() {
   const view = { Memo: (_key, _version, build) => build(), Handler: (fn) => fn }
   const button = () => slots[0].render(view, { sessionId: 'ses_test', compact: false })
   assert.equal(button().text, 'Talkback')
-  // Draft (no session) renders nothing.
-  assert.equal(slots[0].render(view, { sessionId: undefined }), null)
+  // Draft (no session) also renders the Talkback button.
+  assert.equal(slots[0].render(view, { sessionId: undefined, directory: 'C:\\work' }).text, 'Talkback')
 
   await button().onPress()
   await sleep(50)
@@ -392,6 +398,12 @@ async function testSpeechCleanup() {
   let submittedAt = 0
   let captureCount = 0
   const services = {
+    Composer: {
+      Model: () => null,
+      Agent: () => null,
+      Directory: () => 'C:\\work',
+    },
+    Tabs: { Open: () => 'tab' },
     Audio: {
       async StartCaptureAsync() {
         captureCount += 1
@@ -474,7 +486,143 @@ async function testSpeechCleanup() {
   console.log('ok - talkback markdown cleanup')
 }
 
+/* ------------------------------------------------------------------ talkback on a new-session draft */
+
+async function testTalkbackDraft() {
+  const setup = loadGui('opencode-talkback/gui.js')
+  const toasts = makeToast()
+  const wav = makeFakeWav(0.2)
+  const createdBodies = []
+  const tabsOpened = []
+  const prompts = []
+  const played = []
+  const spoken = []
+  let submittedAt = 0
+  const createdId = 'ses_created_by_talkback'
+
+  const services = {
+    Audio: {
+      async StartCaptureAsync() {
+        const listeners = new Set()
+        let stopped = false
+        const handle = {
+          Recording: () => !stopped,
+          Level: { Connect(cb) { listeners.add(cb); return { Disconnect() {} } } },
+          Cancel() { stopped = true },
+          async StopAsync() { stopped = true; return wav },
+        }
+        let tick = 0
+        const feed = setInterval(() => {
+          if (stopped) { clearInterval(feed); return }
+          tick += 1
+          const level = tick > 6 && tick <= 9 ? 0.3 : tick > 9 ? 0.005 : 0.01
+          for (const cb of listeners) cb(level)
+        }, 30)
+        return handle
+      },
+      async PlayBytesAsync(bytes, mime) { played.push({ bytes, mime }); return true },
+      Stop() {},
+      StopSpeaking() {},
+    },
+    Composer: {
+      Model: () => ({ providerId: 'test-provider', modelId: 'test-model', variant: 'low' }),
+      Agent: () => 'build',
+      Directory: () => 'C:\\work',
+    },
+    Dialog: {},
+    Server: {
+      IsLive: () => true,
+      EncodeUri: encodeURIComponent,
+      async RpcAsync(id, method, input) {
+        if (id === 'tinyasr' && method === 'status') return { ok: true, json: { output: { ready: true } } }
+        if (id === 'tinyasr' && method === 'transcribe') return { ok: true, json: { output: { ok: true, text: 'mulai sesi baru' } } }
+        if (id === 'talkback' && method === 'synthesize') {
+          spoken.push(input.text)
+          return { ok: true, json: { output: { ok: true, mime: 'audio/wav', audioBase64: Buffer.from(wav).toString('base64') } } }
+        }
+        throw new Error(`unexpected rpc ${id}.${method}`)
+      },
+      async RequestAsync(method, p, body) {
+        if (method === 'POST' && p === '/api/session') {
+          createdBodies.push(body)
+          return { ok: true, json: { data: { id: createdId } } }
+        }
+        if (method === 'POST' && p === `/api/session/${createdId}/prompt`) {
+          prompts.push(body)
+          submittedAt = Date.now()
+          return { ok: true, json: { data: { id: 'msg_u' } } }
+        }
+        if (method === 'GET' && p.startsWith(`/api/session/${createdId}/message`)) {
+          if (!submittedAt) return { ok: true, json: { data: [] } }
+          if (Date.now() - submittedAt < 80) return { ok: true, json: { data: [] } }
+          const user = { id: 'msg_u', type: 'user', text: 'mulai sesi baru', time: { created: submittedAt } }
+          if (Date.now() - submittedAt < 200) return { ok: true, json: { data: [user] } }
+          return {
+            ok: true,
+            json: {
+              data: [
+                { id: 'msg_a', type: 'assistant', time: { created: submittedAt + 10, completed: submittedAt + 30 }, content: [{ type: 'text', text: 'Sesi baru siap.' }] },
+                user,
+              ],
+            },
+          }
+        }
+        if (method === 'GET' && p === `/api/session/${createdId}`) {
+          return { ok: true, json: { data: { time: { created: 0, idle: submittedAt + 50 }, outcome: 'succeeded' } } }
+        }
+        throw new Error(`unexpected request ${method} ${p}`)
+      },
+    },
+    Sessions: { Routed: () => null },
+    Store: makeStore({}),
+    Tabs: {
+      Open: (spec) => {
+        tabsOpened.push(spec)
+        return 'tab_created'
+      },
+    },
+    Toast: toasts,
+    App: { Announce() {} },
+  }
+  const { ctx, slots } = makeWindowContext(services)
+  setup(ctx)
+  const view = { Memo: (_key, _version, build) => build(), Handler: (fn) => fn }
+  const draftButton = () => slots[0].render(view, { directory: 'C:\\work' })
+  const createdButton = () => slots[0].render(view, { sessionId: createdId, directory: 'C:\\work' })
+
+  assert.equal(draftButton().text, 'Talkback')
+  await draftButton().onPress()
+  await sleep(40)
+  assert.match(draftButton().text, /Listening|Writing|Thinking|Speaking|Starting/)
+
+  const deadline = Date.now() + 8000
+  while (played.length === 0 && Date.now() < deadline) await sleep(80)
+  assert.equal(createdBodies.length, 1, 'draft talkback should create exactly one session')
+  const plain = (value) => JSON.parse(JSON.stringify(value))
+  assert.deepEqual(plain(createdBodies[0]), {
+    location: { directory: 'C:\\work' },
+    model: { providerID: 'test-provider', id: 'test-model', variant: 'low' },
+    agent: 'build',
+  })
+  assert.deepEqual(plain(tabsOpened), [{ sessionId: createdId, focus: true }])
+  assert.deepEqual(plain(prompts), [{ text: 'mulai sesi baru', delivery: 'queue' }])
+  assert.deepEqual(spoken, ['Sesi baru siap.'])
+  assert.equal(played.length, 1)
+
+  // The created session's Talkback button is now the active one; the draft is inactive.
+  assert.equal(draftButton().pressed, false)
+  assert.equal(createdButton().pressed, true)
+
+  await createdButton().onPress()
+  await sleep(100)
+  assert.equal(createdButton().text, 'Talkback')
+  assert.equal(createdButton().pressed, false)
+  assert.ok(!toasts.toasts.some((t) => t.type === 'error'), `unexpected error toasts: ${JSON.stringify(toasts.toasts)}`)
+  console.log('ok - talkback draft creates a session on first utterance')
+}
+
 await testTinyAsrGui()
 await testTalkbackGui()
 await testSpeechCleanup()
+await testTalkbackDraft()
 console.log('all GUI smoke tests passed')

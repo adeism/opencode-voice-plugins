@@ -132,10 +132,12 @@ function assistantText(message) {
 
 module.exports = plugin.defineWindow((ctx) => {
     const Audio = ctx.GetService("Audio");
+    const Composer = ctx.GetService("Composer");
     const Dialog = ctx.GetService("Dialog");
     const Server = ctx.GetService("Server");
     const Sessions = ctx.GetService("Sessions");
     const Store = ctx.GetService("Store");
+    const Tabs = ctx.GetService("Tabs");
     const Toast = ctx.GetService("Toast");
     const App = ctx.GetService("App");
 
@@ -147,7 +149,11 @@ module.exports = plugin.defineWindow((ctx) => {
     const changed = ctx.CreateSignal();
 
     let active = false;
+    // The target is an existing session id, or "" while Talkback is attached to a new-session
+    // draft (in which case a session is created on the first recognized utterance).
     let targetSession = "";
+    let targetDirectory = "";
+    let pendingDraft = null; // { model, agent, directory } captured when Talkback starts on a draft
     let phase = "idle"; // starting | listening | transcribing | waiting | speaking | cooldown
     let generation = 0;
     let capture = null;
@@ -411,7 +417,56 @@ module.exports = plugin.defineWindow((ctx) => {
         Toast.Error("Talkback", message);
     }
 
-    async function runLoop(sessionId, run) {
+    function captureDraftContext(directory) {
+        let model = null;
+        let agent = null;
+        let dir = directory || "";
+        try {
+            const selected = Composer.Model();
+            if (selected && selected.providerId && selected.modelId) {
+                model = {
+                    providerId: selected.providerId,
+                    modelId: selected.modelId,
+                    variant: selected.variant || undefined,
+                };
+            }
+        } catch { /* use the server's default model */ }
+        try {
+            const selectedAgent = Composer.Agent();
+            if (typeof selectedAgent === "string" && selectedAgent.length > 0) agent = selectedAgent;
+        } catch { /* use the server's default agent */ }
+        if (!dir) {
+            try { dir = Composer.Directory() || ""; } catch { /* leave empty */ }
+        }
+        return { model, agent, directory: dir };
+    }
+
+    async function createSessionFromDraft(run, pending) {
+        const info = pending || { model: null, agent: null, directory: "" };
+        const directory = info.directory || targetDirectory || "";
+        const body = {};
+        if (directory) body.location = { directory };
+        if (info.model && info.model.providerId && info.model.modelId) {
+            body.model = { providerID: info.model.providerId, id: info.model.modelId };
+            if (info.model.variant) body.model.variant = info.model.variant;
+        }
+        if (info.agent) body.agent = info.agent;
+        const res = await Server.RequestAsync("POST", "/api/session", body);
+        if (!res.ok) throw new Error(responseError(res));
+        const payload = res.json && typeof res.json === "object" ? (res.json.data || res.json) : null;
+        const id = payload && typeof payload.id === "string" ? payload.id : "";
+        if (!id) throw new Error("Could not create a new session for Talkback.");
+        if (!isCurrent(run)) return null;
+        targetSession = id;
+        if (directory) targetDirectory = directory;
+        try {
+            Tabs.Open({ sessionId: id, focus: true });
+        } catch { /* the session still works even if the tab cannot be opened */ }
+        changed.Fire();
+        return id;
+    }
+
+    async function runLoop(run) {
         const ready = await ensureTinyAsr(run);
         if (!ready || !isCurrent(run)) return;
         while (isCurrent(run)) {
@@ -432,6 +487,23 @@ module.exports = plugin.defineWindow((ctx) => {
             if (!isCurrent(run)) return;
             if (!text) continue;
 
+            // Started from a new-session draft: create the session on the first utterance.
+            if (!targetSession) {
+                try {
+                    setPhase("waiting");
+                    const created = await createSessionFromDraft(run, pendingDraft);
+                    if (!created || !isCurrent(run)) return;
+                    pendingDraft = null;
+                } catch (error) {
+                    if (!isCurrent(run)) return;
+                    showNotice(error);
+                    setPhase("cooldown");
+                    await task.wait(1.0);
+                    continue;
+                }
+            }
+
+            const sessionId = targetSession;
             let reply = null;
             try {
                 setPhase("waiting");
@@ -463,6 +535,8 @@ module.exports = plugin.defineWindow((ctx) => {
         generation += 1;
         active = false;
         targetSession = "";
+        targetDirectory = "";
+        pendingDraft = null;
         phase = "idle";
         lastDebug = "";
         const handle = capture;
@@ -475,15 +549,17 @@ module.exports = plugin.defineWindow((ctx) => {
         changed.Fire();
     }
 
-    function start(sessionId) {
+    function start(sessionId, directory) {
         generation += 1;
         const run = generation;
         active = true;
-        targetSession = sessionId;
+        targetSession = typeof sessionId === "string" ? sessionId : "";
+        targetDirectory = typeof directory === "string" ? directory : "";
+        pendingDraft = targetSession ? null : captureDraftContext(targetDirectory);
         phase = "starting";
         changed.Fire();
         App.Announce("Talkback on", "polite");
-        void runLoop(sessionId, run).catch((error) => {
+        void runLoop(run).catch((error) => {
             if (run === generation) {
                 showNotice(error);
                 stopAll();
@@ -491,13 +567,16 @@ module.exports = plugin.defineWindow((ctx) => {
         });
     }
 
-    function toggle(sessionId) {
-        if (active && targetSession === sessionId) {
+    function toggle(sessionId, directory) {
+        const sid = typeof sessionId === "string" ? sessionId : "";
+        const dir = typeof directory === "string" ? directory : "";
+        const activeHere = active && (sid ? targetSession === sid : targetSession === "" && targetDirectory === dir);
+        if (activeHere) {
             stopAll();
             return;
         }
         if (active) stopAll();
-        start(sessionId);
+        start(sid, dir);
     }
 
     ctx.AddSlot({
@@ -505,13 +584,14 @@ module.exports = plugin.defineWindow((ctx) => {
         at: "composer.toolbar",
         order: 32,
         render: (view, props) => {
-            const sid = props.sessionId;
-            if (typeof sid !== "string" || sid.length === 0) return null;
-            const activeHere = active && targetSession === sid;
+            const sid = typeof props.sessionId === "string" ? props.sessionId : "";
+            const dir = typeof props.directory === "string" ? props.directory : "";
+            const activeHere = active && (sid ? targetSession === sid : targetSession === "" && targetDirectory === dir);
             const shownPhase = activeHere ? phase : "idle";
+            const slotKey = sid || `draft:${dir}`;
             return view.Memo(
                 "talkback",
-                `${sid}:${activeHere ? 1 : 0}:${shownPhase}:${activeHere && debugFlag.Get() ? lastDebug : ""}`,
+                `${slotKey}:${activeHere ? 1 : 0}:${shownPhase}:${activeHere && debugFlag.Get() ? lastDebug : ""}`,
                 () => {
                     const label = activeHere ? PHASE_LABELS[shownPhase] || "Listening…" : "Talkback";
                     const debugSuffix = activeHere && debugFlag.Get() && lastDebug ? ` · ${lastDebug}` : "";
@@ -522,7 +602,7 @@ module.exports = plugin.defineWindow((ctx) => {
                         variant: activeHere ? "primary" : "ghost",
                         pressed: activeHere,
                         onPress: view.Handler(() => {
-                            toggle(sid);
+                            toggle(sid, dir);
                         }),
                     });
                 },
@@ -543,7 +623,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 Toast.Info("Talkback", "Open a session first.");
                 return;
             }
-            toggle(session.id);
+            toggle(session.id, session.directory);
         },
     });
 

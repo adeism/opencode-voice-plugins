@@ -5,7 +5,7 @@ Local, privacy-friendly voice add-ons for **OpenCode Desktop** (Windows), ported
 | Package | What it does |
 |---|---|
 | [`opencode-tinyasr-voice`](opencode-tinyasr-voice/) | Adds a local **TinyASR** recognizer (`id-ms` Indonesian/Malay by default) and a **Voice** button in the composer toolbar. Click, speak, click **Stop**: the transcript is inserted into the prompt for review. Audio stays on the machine. |
-| [`opencode-talkback`](opencode-talkback/) | Adds a hands-free **Talkback** toggle for an open session: auto-stop on silence, auto-send, read the reply aloud with the Windows Indonesian voice (**Microsoft Andika**), then listen again. |
+| [`opencode-talkback`](opencode-talkback/) | Adds a hands-free **Talkback** toggle for sessions and new-session drafts: auto-stop on silence, auto-send, read the reply aloud with the Windows Indonesian voice (**Microsoft Andika**), then listen again. |
 
 Nothing is published to npm. Each folder is an ordinary local OpenCode 2.x plugin package with a server part and a Desktop GUI part; no OpenCode internals are patched.
 
@@ -37,7 +37,7 @@ Then:
    - `microphone` — record audio from the microphone;
    - `server-rpc` — call the plugin's local server RPC;
    - `server-write` (Talkback only) — read session messages and submit the transcript via the OpenCode server API; it also includes `server-rpc`.
-3. Open a session or a new-session draft. The composer toolbar now has **Voice** (and for an open session, **Talkback**) buttons.
+3. Open a session or a new-session draft. The composer toolbar now has both **Voice** and **Talkback** buttons.
 
 Manual install: copy `opencode-tinyasr-voice/` and `opencode-talkback/` into `~/.config/opencode/plugins/` and copy the model files if you have them. Do not also list the same package in `opencode.json(c)` `plugins`, or it will be loaded twice.
 
@@ -51,10 +51,12 @@ If the local model has not been prepared yet, the first click shows **Preparing 
 
 ## Use Talkback (Windows)
 
-1. Open an existing session and pick a model (a fast model with low/off reasoning effort gives snappier spoken replies).
+1. Open an existing session or start from a new-session draft, and pick a model (a fast model with low/off reasoning effort gives snappier spoken replies).
 2. Click **Talkback** in the composer toolbar. The button cycles through **Starting… → Listening… → Writing… → Thinking… → Speaking… → Listening…**.
 3. Speak and pause for about 1.2 seconds. The clip is sent automatically, the assistant's final reply is read aloud with Andika, then Talkback listens again.
 4. Click **Talkback** again at any time to stop the loop (this also cancels recording and playback).
+
+When Talkback is started from a new-session draft, no session exists yet. The first recognized utterance creates a session using the draft's folder, selected model, and agent, opens that session in a tab, and sends the transcript there. Until you actually speak, no empty session is created.
 
 While the agent is busy, the new transcript is sent with `delivery: "queue"` and Talkback stays on **Thinking…** until that turn finishes. Use headphones in a continuous loop.
 
@@ -65,7 +67,7 @@ While the agent is busy, the new transcript is sent with `delivery: "queue"` and
 | `Voice input: Start or stop dictation` | Same as clicking **Voice**. |
 | `Voice input: Prepare TinyASR model` | Download/verify the model files now. |
 | `Voice input: Choose microphone` | Pick the input device used for dictation. |
-| `Talkback: Toggle hands-free voice` | Same as clicking **Talkback** (needs an open session). |
+| `Talkback: Toggle hands-free voice` | Same as clicking **Talkback** (for the currently routed session). |
 | `Talkback: Choose microphone` | Pick the input device Talkback listens with. |
 | `Talkback: Toggle diagnostic overlay` | Show `rms … thr … speech` readings in the Talkback button while listening. |
 
@@ -108,14 +110,15 @@ Models are cached under `~/.local/share/opencode/voice/tinyasr/models` and reuse
 
 - `opencode-tinyasr-voice` also serves Talkback's transcription through `tinyasr.transcribe`.
 - `opencode-talkback/index.js` (server) registers the RPC id **`talkback`** with `synthesize`. On Windows it runs `tts-andika.ps1`, which calls the WinRT `Windows.Media.SpeechSynthesis.SpeechSynthesizer` with the id-ID voice (Microsoft Andika), and returns the WAV as base64.
-- `opencode-talkback/gui.js` (window half) registers the **Talkback** button in `composer.toolbar` for open sessions. The loop:
+- `opencode-talkback/gui.js` (window half) registers the **Talkback** button in `composer.toolbar` for both sessions and drafts. The loop:
   1. starts capture with `Audio.StartCaptureAsync({ sampleRate: 16000, channels: 1, format: "wav", maxSeconds: 30 })` and reads the handle's `Level` signal;
   2. uses DSH's adaptive VAD: ~480 ms noise calibration, threshold `clamp(noise × 2.2 + 0.008, 0.015–0.09)`, stop after 1.2 s of silence, wait up to 15 s for speech to begin, maximum 30 s per utterance (a missing level reading for 450 ms is treated as silence, so change-only VU signals also work);
   3. transcribes via `tinyasr.transcribe`;
-  4. submits `POST /api/session/{id}/prompt` with `{ text, delivery: "queue" }`;
-  5. waits for the user message to appear, then polls messages and `GET /api/session/{id}` until the session is idle after that message, and takes the final assistant text;
-  6. strips Markdown (code blocks, tables, links, emphasis, lists) and splits into ≤1500-character chunks, synthesizes each via `talkback.synthesize`, and plays it with `Audio.PlayBytesAsync`;
-  7. listens again after a 0.5 s cooldown.
+  4. if Talkback was started on a draft (`sessionId` absent), creates a session with `POST /api/session` using the draft's folder, selected model, and agent, then opens it through the `Tabs.Open` service;
+  5. submits `POST /api/session/{id}/prompt` with `{ text, delivery: "queue" }`;
+  6. waits for the user message to appear, then polls messages and `GET /api/session/{id}` until the session is idle after that message, and takes the final assistant text;
+  7. strips Markdown (code blocks, tables, links, emphasis, lists) and splits into ≤1500-character chunks, synthesizes each via `talkback.synthesize`, and plays it with `Audio.PlayBytesAsync`;
+  8. listens again after a 0.5 s cooldown.
 
 ## Privacy
 
@@ -184,7 +187,7 @@ Plugin code, helper CLI, and documentation: MIT (see [LICENSE](LICENSE)). Upstre
 - Repo ini adalah versi **OpenCode Desktop** dari plugin DSH Anda: `opencode-tinyasr-voice` (pengenal suara lokal TinyASR + tombol **Voice**) dan `opencode-talkback` (mode hands-free: otomatis berhenti saat hening, mengirim transkrip, membacakan balasan dengan suara Indonesia **Microsoft Andika**, lalu mendengarkan lagi).
 - Pasang: jalankan `powershell -NoProfile -ExecutionPolicy Bypass -File tools\install-opencode.ps1`, lalu **restart OpenCode Desktop**. Buka **Settings → Extensions → Plugins**, aktifkan **TinyASR Voice Input** dan **Talkback**, setujui izin `microphone`, `server-rpc`, dan (untuk Talkback) `server-write`. Model TinyASR disalin otomatis dari cache DSH jika ada (`~/.dsh/speech-to-text/tinyasr/models`); jika tidak, model diunduh sekali (~34 MB) saat pertama dipakai.
 - **Voice**: klik di toolbar composer, bicara, klik **Stop**; transkrip masuk ke draft untuk diperiksa.
-- **Talkback**: hanya muncul di sesi yang sudah ada. Klik, bicara, berhenti ~1,2 detik → terkirim otomatis, tunggu balasan, balasan dibacakan dengan Andika, lalu mendengarkan lagi. Klik lagi untuk berhenti. Gunakan headphone. Saat agen sibuk, pesan diantrikan (`queue`) dan tombol menampilkan **Thinking…**.
+- **Talkback**: tersedia di sesi maupun draft sesi baru. Klik, bicara, berhenti ~1,2 detik → terkirim otomatis, tunggu balasan, balasan dibacakan dengan Andika, lalu mendengarkan lagi. Klik lagi untuk berhenti. Gunakan headphone. Saat agen sibuk, pesan diantrikan (`queue`) dan tombol menampilkan **Thinking…**. Jika dimulai dari draft sesi baru, sesi baru dibuat otomatis saat ucapan pertama berhasil dikenali (memakai folder, model, dan agent draft tersebut) lalu tab sesi baru dibuka.
 - Perintah palette: **Voice input: Prepare TinyASR model**, **Voice input: Choose microphone**, **Talkback: Choose microphone**, **Talkback: Toggle diagnostic overlay**, dan toggle masing-masing.
 - Tidak ada rekaman yang keluar dari komputer. Satu-satunya akses jaringan adalah unduhan model TinyASR dari Hugging Face/HF-Mirror (terverifikasi SHA-256). TTS memakai suara Andika bawaan Windows via WinRT.
 - Jika tombol belum muncul: pastikan folder plugin ada di `%USERPROFILE%\.config\opencode\plugins`, restart OpenCode Desktop, dan setujui plugin di Settings → Extensions → Plugins.
