@@ -12,6 +12,7 @@
     "index.js",
     "plugin.toml",
     "gui.js",
+    "icons",
     "bin"
   ]
 }

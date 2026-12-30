@@ -210,18 +210,23 @@ async function testTinyAsrGui() {
     Handler: (fn) => fn,
   }
   const button = () => slots[0].render(view, { sessionId: 'ses_test', compact: false })
-  assert.equal(button().text, 'Voice')
+  assert.equal(button().icon, 'microphone')
+  assert.equal(button().pressed, false)
+  assert.match(button().label, /click to start dictation/i)
   await button().onPress()
   // Recording is async (startRecording runs in a background task); wait for listening state.
   await sleep(40)
   assert.equal(captureStarted, 1)
   const listening = button()
-  assert.equal(listening.text, 'Stop')
+  assert.equal(listening.icon, 'stop')
+  assert.match(listening.label, /listening/i)
   assert.equal(listening.pressed, true)
-  await slots[0].render(view, { sessionId: 'ses_test' }).onPress()
+  await listening.onPress()
   await sleep(80)
   assert.deepEqual(inserted, ['halo dunia'])
-  assert.equal(button().text, 'Voice')
+  assert.equal(button().icon, 'microphone')
+  assert.equal(button().pressed, false)
+  assert.match(button().label, /click to start dictation/i)
   assert.ok(rpcCalls.some((c) => c.method === 'prepare'))
   assert.ok(toasts.toasts.some((t) => t.type === 'success'))
   console.log('ok - tinyasr voice input GUI')
@@ -357,13 +362,18 @@ async function testTalkbackGui() {
   assert.equal(slots.length, 1)
   const view = { Memo: (_key, _version, build) => build(), Handler: (fn) => fn }
   const button = () => slots[0].render(view, { sessionId: 'ses_test', compact: false })
-  assert.equal(button().text, 'Talkback')
+  assert.equal(button().icon, 'talkback')
+  assert.equal(button().pressed, false)
+  assert.match(button().label, /click to start/i)
   // Draft (no session) also renders the Talkback button.
-  assert.equal(slots[0].render(view, { sessionId: undefined, directory: 'C:\\work' }).text, 'Talkback')
+  const draftButton = slots[0].render(view, { sessionId: undefined, directory: 'C:\\work' })
+  assert.equal(draftButton.icon, 'talkback')
+  assert.equal(draftButton.pressed, false)
 
   await button().onPress()
   await sleep(50)
-  assert.match(button().text, /Listening|Writing|Thinking|Speaking|Starting/)
+  assert.equal(button().icon, 'stop')
+  assert.match(button().label, /Listening|Writing|Thinking|Speaking|Starting/i)
 
   // Wait for the first loop to reach playback and then go back to listening.
   const deadline = Date.now() + 7000
@@ -381,7 +391,9 @@ async function testTalkbackGui() {
   // Toggle off.
   await button().onPress()
   await sleep(120)
-  assert.equal(button().text, 'Talkback')
+  assert.equal(button().icon, 'talkback')
+  assert.equal(button().pressed, false)
+  assert.match(button().label, /click to start/i)
   assert.ok(!toasts.toasts.some((t) => t.type === 'error'), `unexpected error toasts: ${JSON.stringify(toasts.toasts)}`)
   if (activeFeed) clearInterval(activeFeed)
   console.log('ok - talkback GUI loop')
@@ -590,10 +602,11 @@ async function testTalkbackDraft() {
   const draftButton = () => slots[0].render(view, { directory: 'C:\\work' })
   const createdButton = () => slots[0].render(view, { sessionId: createdId, directory: 'C:\\work' })
 
-  assert.equal(draftButton().text, 'Talkback')
+  assert.equal(draftButton().icon, 'talkback')
+  assert.match(draftButton().label, /click to start/i)
   await draftButton().onPress()
   await sleep(40)
-  assert.match(draftButton().text, /Listening|Writing|Thinking|Speaking|Starting/)
+  assert.match(draftButton().label, /Listening|Writing|Thinking|Speaking|Starting/i)
 
   const deadline = Date.now() + 8000
   while (played.length === 0 && Date.now() < deadline) await sleep(80)
@@ -615,8 +628,9 @@ async function testTalkbackDraft() {
 
   await createdButton().onPress()
   await sleep(100)
-  assert.equal(createdButton().text, 'Talkback')
+  assert.equal(createdButton().icon, 'talkback')
   assert.equal(createdButton().pressed, false)
+  assert.match(createdButton().label, /click to start/i)
   assert.ok(!toasts.toasts.some((t) => t.type === 'error'), `unexpected error toasts: ${JSON.stringify(toasts.toasts)}`)
   console.log('ok - talkback draft creates a session on first utterance')
 }

@@ -37,14 +37,14 @@ Then:
    - `microphone` — record audio from the microphone;
    - `server-rpc` — call the plugin's local server RPC;
    - `server-write` (Talkback only) — read session messages and submit the transcript via the OpenCode server API; it also includes `server-rpc`.
-3. Open a session or a new-session draft. The composer toolbar now has both **Voice** and **Talkback** buttons.
+3. Open a session or a new-session draft. The composer toolbar now has two icon-only buttons — a microphone (**Voice**) and a speech bubble with sound bars (**Talkback**). Hover an icon to see its tooltip/status text.
 
 Manual install: copy `opencode-tinyasr-voice/` and `opencode-talkback/` into `~/.config/opencode/plugins/` and copy the model files if you have them. Do not also list the same package in `opencode.json(c)` `plugins`, or it will be loaded twice.
 
 ## Use Voice input
 
-1. Click **Voice** in the composer toolbar. The button becomes **Stop** and recording starts (16 kHz mono WAV).
-2. Speak, then click **Stop**. The transcript is transcribed locally by TinyASR and inserted at the prompt caret for you to review or edit.
+1. Click the microphone icon (**Voice**) in the composer toolbar. It switches to a stop icon and recording starts (16 kHz mono WAV). Hovering shows the current state.
+2. Speak, then click the stop icon. The transcript is transcribed locally by TinyASR and inserted at the prompt caret for you to review or edit.
 3. Click **Send** as usual.
 
 If the local model has not been prepared yet, the first click shows **Preparing …** while OpenCode downloads and verifies the model files. You can also run the palette command **Voice input: Prepare TinyASR model**.

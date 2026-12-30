@@ -593,11 +593,15 @@ module.exports = plugin.defineWindow((ctx) => {
                 "talkback",
                 `${slotKey}:${activeHere ? 1 : 0}:${shownPhase}:${activeHere && debugFlag.Get() ? lastDebug : ""}`,
                 () => {
-                    const label = activeHere ? PHASE_LABELS[shownPhase] || "Listening…" : "Talkback";
+                    const phaseLabel = PHASE_LABELS[shownPhase] || "Listening…";
                     const debugSuffix = activeHere && debugFlag.Get() && lastDebug ? ` · ${lastDebug}` : "";
-                    return ui.button({
+                    const label = activeHere
+                        ? `Talkback: ${phaseLabel} — click to stop${debugSuffix}`
+                        : "Talkback: click to start hands-free voice conversation";
+                    return ui.iconButton({
                         key: "talkback-btn",
-                        text: `${label}${debugSuffix}`,
+                        icon: activeHere ? "stop" : "talkback",
+                        label,
                         size: "small",
                         variant: activeHere ? "primary" : "ghost",
                         pressed: activeHere,

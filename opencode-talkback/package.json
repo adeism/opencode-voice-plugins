@@ -12,6 +12,7 @@
     "index.js",
     "tts-andika.ps1",
     "plugin.toml",
-    "gui.js"
+    "gui.js",
+    "icons"
   ]
 }

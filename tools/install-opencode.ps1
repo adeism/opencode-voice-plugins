@@ -52,7 +52,7 @@ foreach ($name in $packages) {
     }
     if ($Copy) {
         New-Item -ItemType Directory -Force -Path $target | Out-Null
-        foreach ($item in @('index.js', 'plugin.toml', 'gui.js', 'package.json', 'tts-andika.ps1', 'bin')) {
+        foreach ($item in @('index.js', 'plugin.toml', 'gui.js', 'package.json', 'tts-andika.ps1', 'icons', 'bin')) {
             $p = Join-Path $source $item
             if (Test-Path $p) {
                 Copy-Item -LiteralPath $p -Destination $target -Recurse -Force

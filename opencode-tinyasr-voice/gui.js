@@ -228,28 +228,32 @@ module.exports = plugin.defineWindow((ctx) => {
         render: (view, props) =>
             view.Memo("tinyasr-mic", `${phase}:${prepareLabel}:${props.sessionId || ""}:${props.compact ? 1 : 0}`, () => {
                 if (phase === "preparing") {
-                    return ui.button({
+                    return ui.iconButton({
                         key: "tinyasr-mic-btn",
-                        text: prepareLabel || "Preparing…",
+                        icon: "microphone",
+                        label: `Voice input: ${(prepareLabel || "Preparing…").toLowerCase()} the TinyASR model`,
                         size: "small",
                         variant: "ghost",
                         disabled: true,
                     });
                 }
                 if (phase === "transcribing") {
-                    return ui.button({
+                    return ui.iconButton({
                         key: "tinyasr-mic-btn",
-                        text: "Writing…",
+                        icon: "microphone",
+                        label: "Voice input: transcribing…",
                         size: "small",
                         variant: "ghost",
-                        loading: true,
                         disabled: true,
                     });
                 }
                 const listening = phase === "listening";
-                return ui.button({
+                return ui.iconButton({
                     key: "tinyasr-mic-btn",
-                    text: listening ? "Stop" : "Voice",
+                    icon: listening ? "stop" : "microphone",
+                    label: listening
+                        ? "Voice input: listening — click to stop and transcribe"
+                        : "Voice input: click to start dictation",
                     size: "small",
                     variant: listening ? "primary" : "ghost",
                     pressed: listening,
