@@ -6,7 +6,7 @@ entry = "gui.js"
 description = "Hands-free voice conversation: auto-stop on silence, send the transcript, read the reply aloud with Microsoft Andika, then listen again."
 authors = ["Ade Ismail Siregar"]
 license = "MIT"
-capabilities = ["microphone", "server-rpc"]
+capabilities = ["microphone", "server-rpc", "server-write"]
 
 [[stores]]
 name = "microphone"

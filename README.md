@@ -35,7 +35,8 @@ Then:
 1. **Restart OpenCode Desktop** (or use **Settings → Extensions → Plugins** and reload). OpenCode scans `~/.config/opencode/plugins` for both the server and GUI parts.
 2. Open **Settings → Extensions → Plugins**. On first launch OpenCode asks you to enable **TinyASR Voice Input** and **Talkback**; approve them. They request these capabilities:
    - `microphone` — record audio from the microphone;
-   - `server-rpc` — call the plugin's local server RPC.
+   - `server-rpc` — call the plugin's local server RPC;
+   - `server-write` (Talkback only) — read session messages and submit the transcript via the OpenCode server API; it also includes `server-rpc`.
 3. Open a session or a new-session draft. The composer toolbar now has **Voice** (and for an open session, **Talkback**) buttons.
 
 Manual install: copy `opencode-tinyasr-voice/` and `opencode-talkback/` into `~/.config/opencode/plugins/` and copy the model files if you have them. Do not also list the same package in `opencode.json(c)` `plugins`, or it will be loaded twice.
@@ -133,7 +134,7 @@ vendor/tinyasr/           Pinned upstream TinyASR Rust source (Apache-2.0) used 
 tools/                    install-opencode.ps1, GUI mock smoke tests, helper build scripts
 ```
 
-Each package's `plugin.toml` is its Desktop GUI manifest (`capabilities = ["microphone", "server-rpc"]`); `package.json` exports `.` (server part) and `./gui-experimental` (GUI part). Putting both at the package root also lets OpenCode's config plugin folder scan find the GUI part without extra configuration.
+Each package's `plugin.toml` is its Desktop GUI manifest (TinyASR requests `microphone` + `server-rpc`; Talkback requests `microphone` + `server-rpc` + `server-write` to submit prompts and read session messages); `package.json` exports `.` (server part) and `./gui-experimental` (GUI part). Putting both at the package root also lets OpenCode's config plugin folder scan find the GUI part without extra configuration.
 
 ## Development
 
@@ -166,7 +167,7 @@ opencode api POST /api/rpc/tinyasr/status -d '{"input":{}}'
 
 ## Troubleshooting
 
-- **Buttons don't appear**: make sure the plugin folders are in `~/.config/opencode/plugins/` (the installer creates junctions there), restart OpenCode Desktop, and enable both plugins in **Settings → Extensions → Plugins**, approving `microphone` and `server-rpc`. Also check `opencode plugin list` shows `opencode-tinyasr-voice` and `opencode-talkback` as server plugins.
+- **Buttons don't appear**: make sure the plugin folders are in `~/.config/opencode/plugins/` (the installer creates junctions there), restart OpenCode Desktop, and enable both plugins in **Settings → Extensions → Plugins**, approving `microphone`, `server-rpc`, and (for Talkback) `server-write`. Also check `opencode plugin list` shows `opencode-tinyasr-voice` and `opencode-talkback` as server plugins.
 - **"Microphone capture is unavailable"**: allow microphone access for OpenCode in Windows Settings → Privacy & security → Microphone, check the input device is not muted, and use **Choose microphone** to pick the right device.
 - **TinyASR prepare fails**: check network access to `huggingface.co` (or set `downloadSources` to a reachable HF-compatible origin), disk space, and that `opencode-tinyasr-voice/bin/tinyasr-helper.exe` exists.
 - **Talkback keeps saying Listening…**: it is hearing silence. Check the microphone; enable **Talkback: Toggle diagnostic overlay** and compare `rms` to `thr` in the button while listening.
@@ -181,7 +182,7 @@ Plugin code, helper CLI, and documentation: MIT (see [LICENSE](LICENSE)). Upstre
 ## Bahasa Indonesia (ringkas)
 
 - Repo ini adalah versi **OpenCode Desktop** dari plugin DSH Anda: `opencode-tinyasr-voice` (pengenal suara lokal TinyASR + tombol **Voice**) dan `opencode-talkback` (mode hands-free: otomatis berhenti saat hening, mengirim transkrip, membacakan balasan dengan suara Indonesia **Microsoft Andika**, lalu mendengarkan lagi).
-- Pasang: jalankan `powershell -NoProfile -ExecutionPolicy Bypass -File tools\install-opencode.ps1`, lalu **restart OpenCode Desktop**. Buka **Settings → Extensions → Plugins**, aktifkan **TinyASR Voice Input** dan **Talkback**, setujui izin `microphone` dan `server-rpc`. Model TinyASR disalin otomatis dari cache DSH jika ada (`~/.dsh/speech-to-text/tinyasr/models`); jika tidak, model diunduh sekali (~34 MB) saat pertama dipakai.
+- Pasang: jalankan `powershell -NoProfile -ExecutionPolicy Bypass -File tools\install-opencode.ps1`, lalu **restart OpenCode Desktop**. Buka **Settings → Extensions → Plugins**, aktifkan **TinyASR Voice Input** dan **Talkback**, setujui izin `microphone`, `server-rpc`, dan (untuk Talkback) `server-write`. Model TinyASR disalin otomatis dari cache DSH jika ada (`~/.dsh/speech-to-text/tinyasr/models`); jika tidak, model diunduh sekali (~34 MB) saat pertama dipakai.
 - **Voice**: klik di toolbar composer, bicara, klik **Stop**; transkrip masuk ke draft untuk diperiksa.
 - **Talkback**: hanya muncul di sesi yang sudah ada. Klik, bicara, berhenti ~1,2 detik → terkirim otomatis, tunggu balasan, balasan dibacakan dengan Andika, lalu mendengarkan lagi. Klik lagi untuk berhenti. Gunakan headphone. Saat agen sibuk, pesan diantrikan (`queue`) dan tombol menampilkan **Thinking…**.
 - Perintah palette: **Voice input: Prepare TinyASR model**, **Voice input: Choose microphone**, **Talkback: Choose microphone**, **Talkback: Toggle diagnostic overlay**, dan toggle masing-masing.

@@ -103,5 +103,5 @@ if (-not $SkipModels) {
 Write-Host ""
 Write-Host "Done. Next steps:"
 Write-Host "  1. Restart OpenCode Desktop (or reload the plugins in Settings > Extensions > Plugins)."
-Write-Host "  2. Enable 'TinyASR Voice Input' and 'Talkback' and approve the requested capabilities (microphone, server-rpc)."
+Write-Host "  2. Enable 'TinyASR Voice Input' and 'Talkback' and approve the requested capabilities (microphone, server-rpc; Talkback also server-write)."
 Write-Host "  3. Use the 'Voice' and 'Talkback' buttons in the composer toolbar."
