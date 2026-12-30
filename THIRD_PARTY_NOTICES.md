@@ -14,9 +14,16 @@ This repository's own code and documentation are MIT-licensed (see `LICENSE`). I
 - Upstream: <https://github.com/snakers4/silero-vad>.
 - License: MIT. Used through the TinyASR model pack (`silero_vad.onnx`), downloaded at runtime; not bundled here.
 
-## Microsoft Andika (Windows speech synthesis voice)
+## Pocket TTS and Pocket TTS Indonesian
 
-- Part of Microsoft Windows / Microsoft Edge speech synthesis; redistributed only as part of Windows. This repository does not bundle the voice files. `opencode-talkback/tts-andika.ps1` calls the locally installed `Windows.Media.SpeechSynthesis` voice through WinRT and writes a temporary WAV; audio is discarded after playback.
+- Kyutai Pocket TTS (base model and runtime): <https://github.com/kyutai-labs/pocket-tts> and <https://huggingface.co/kyutai/pocket-tts> — CC-BY-4.0.
+- Indonesian fine-tune `anak10thn/pocket-tts-indonesian` (6-layer student, trained on 502 hours of LEMAS Indonesian speech): <https://huggingface.co/anak10thn/pocket-tts-indonesian> — CC-BY-4.0. Model weights are **not** bundled in this repository; `opencode-talkback/pocket_tts_worker.py` loads them from Hugging Face at runtime.
+- Voice prompts in `opencode-talkback/voices/` are four CC0 Indonesian clips from Mozilla Common Voice, redistributed with the model repository as reference voices.
+- LEMAS dataset: <https://huggingface.co/datasets/LEMAS-Project/LEMAS-Dataset-train>.
+
+## Microsoft Andika (optional Windows speech synthesis fallback)
+
+- Part of Microsoft Windows / Microsoft Edge speech synthesis; redistributed only as part of Windows. This repository does not bundle the voice files. `opencode-talkback/tts-andika.ps1` calls the locally installed `Windows.Media.SpeechSynthesis` voice through WinRT and writes a temporary WAV; audio is discarded after playback. It is only used when Pocket TTS is unavailable or explicitly selected.
 - Microsoft, Windows, and Edge are trademarks of Microsoft Corporation. This project is not affiliated with or endorsed by Microsoft.
 
 ## OpenCode

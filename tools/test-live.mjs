@@ -5,6 +5,7 @@
  * Reads ~/.config/opencode/service.json, synthesizes an Indonesian sentence through the
  * `talkback` RPC, then transcribes that WAV through the `tinyasr` RPC. Audio stays local.
  */
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -52,15 +53,31 @@ if (!status.ready) {
   if (!status.ready) throw new Error('TinyASR did not become ready in time')
 }
 
-const sentence = 'Halo, ini tes suara dari OpenCode.'
+const sentence = 'Halo, apa kabar? Ini adalah tes suara Bahasa Indonesia.'
+const ttsStarted = Date.now()
 const speech = await rpc('talkback', 'synthesize', { text: sentence })
+const ttsSeconds = ((Date.now() - ttsStarted) / 1000).toFixed(2)
 if (!speech || speech.ok === false) throw new Error(`Talkback TTS failed: ${speech && speech.error}`)
 const wav = Buffer.from(speech.audioBase64, 'base64')
-console.log(`talkback.synthesize: ${wav.length} bytes WAV (${speech.mime})`)
+console.log(`talkback.synthesize: ${wav.length} bytes WAV, engine=${speech.engine || '?'}${speech.fallback ? ' (fallback)' : ''}, ${ttsSeconds}s`)
 if (wav.subarray(0, 4).toString('ascii') !== 'RIFF') throw new Error('TTS did not return a RIFF WAV')
 
-const result = await rpc('tinyasr', 'transcribe', { audioBase64: wav.toString('base64'), format: 'wav', language: 'id' })
+// TinyASR's RPC expects canonical 16 kHz mono PCM16 WAV; resample the TTS output if needed.
+const sampleRate = wav.readUInt32LE(24)
+const channels = wav.readUInt16LE(22)
+let pcm16k = wav
+if (sampleRate !== 16000 || channels !== 1) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-live-'))
+  const input = path.join(tmp, 'tts.wav')
+  const output = path.join(tmp, 'tts16k.wav')
+  fs.writeFileSync(input, wav)
+  execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', input, '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', output])
+  pcm16k = fs.readFileSync(output)
+  fs.rmSync(tmp, { recursive: true, force: true })
+}
+
+const result = await rpc('tinyasr', 'transcribe', { audioBase64: pcm16k.toString('base64'), format: 'wav', language: 'id' })
 if (!result || result.ok === false) throw new Error(`TinyASR transcribe failed: ${result && result.error}`)
 console.log(`tinyasr.transcribe: "${result.text}" (${result.audioSeconds.toFixed(2)}s audio, ${result.inferenceSeconds.toFixed(3)}s inference)`)
-if (!/open\s*code/i.test(result.text)) throw new Error('Transcript did not contain "OpenCode"; the local voice pipeline may be misconfigured')
+if (!/bahasa\s+indonesia/i.test(result.text)) throw new Error('Transcript did not contain "Bahasa Indonesia"; the local voice pipeline may be misconfigured')
 console.log('live voice RPC smoke test passed')

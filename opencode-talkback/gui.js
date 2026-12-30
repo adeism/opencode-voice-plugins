@@ -395,20 +395,39 @@ module.exports = plugin.defineWindow((ctx) => {
         throw new Error("No reply was received in time.");
     }
 
+    async function synthesizeChunk(text) {
+        const out = await rpc("talkback", "synthesize", { text });
+        if (!out || out.ok === false) throw new Error((out && out.error) || "Local text-to-speech failed");
+        if (typeof out.audioBase64 !== "string" || out.audioBase64.length === 0) {
+            throw new Error("Local text-to-speech returned no audio.");
+        }
+        return { wav: decodeBase64(out.audioBase64), mime: out.mime || "audio/wav" };
+    }
+
     async function speakReply(replyText, run) {
         const plain = textForSpeech(replyText);
         if (!plain) return;
-        const chunks = splitForSpeech(plain, 1500);
-        for (const chunk of chunks) {
-            if (!isCurrent(run)) return;
-            const out = await rpc("talkback", "synthesize", { text: chunk });
-            if (!isCurrent(run)) return;
-            if (!out || out.ok === false) throw new Error((out && out.error) || "Windows text-to-speech failed");
-            const wav = decodeBase64(out.audioBase64);
-            if (!isCurrent(run)) return;
-            const played = await Audio.PlayBytesAsync(wav, out.mime || "audio/wav");
-            if (!isCurrent(run)) return;
-            if (played === false) throw new Error("Audio playback is unavailable.");
+        // Short chunks keep the CPU Pocket TTS model stable and let the next chunk synthesize
+        // while the current one is playing.
+        const chunks = splitForSpeech(plain, 240);
+        let nextPromise = synthesizeChunk(chunks[0]);
+        nextPromise.catch(() => {});
+        try {
+            for (let i = 0; i < chunks.length; i += 1) {
+                if (!isCurrent(run)) return;
+                const current = await nextPromise;
+                if (!isCurrent(run)) return;
+                if (i + 1 < chunks.length) {
+                    nextPromise = synthesizeChunk(chunks[i + 1]);
+                    nextPromise.catch(() => {});
+                }
+                const played = await Audio.PlayBytesAsync(current.wav, current.mime);
+                if (!isCurrent(run)) return;
+                if (played === false) throw new Error("Audio playback is unavailable.");
+            }
+        } catch (error) {
+            try { await nextPromise; } catch { /* ignore the prefetched chunk on failure */ }
+            throw error;
         }
     }
 
