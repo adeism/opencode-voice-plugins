@@ -251,6 +251,7 @@ async function testTalkbackGui() {
   const audio = {
     async StartCaptureAsync(opts) {
       captureCount += 1
+      const captureIndex = captureCount
       assert.equal(opts.sampleRate, 16000)
       assert.equal(opts.channels, 1)
       assert.equal(opts.format, 'wav')
@@ -276,14 +277,19 @@ async function testTalkbackGui() {
           return wav
         },
       }
-      // Feed a deterministic RMS profile: calibration noise, then speech, then silence.
+      // First capture: calibration noise, then speech, then silence. Later captures are
+      // barge-in monitors / next-turn listeners and stay silent.
       let tick = 0
       activeFeed = setInterval(() => {
         if (stopped) return
         tick += 1
         let level = 0.01
-        if (tick > 6 && tick <= 12) level = 0.25
-        if (tick > 12) level = 0.008
+        if (captureIndex === 1) {
+          if (tick > 6 && tick <= 12) level = 0.25
+          else if (tick > 12) level = 0.008
+        } else {
+          level = 0.005
+        }
         for (const cb of listeners) cb(level)
       }, 60)
       return handle
@@ -319,6 +325,9 @@ async function testTalkbackGui() {
       if (method === 'POST' && p.endsWith('/prompt')) {
         promptSubmittedAt = Date.now()
         return { ok: true, json: { data: { id: 'inbox_1' } } }
+      }
+      if (method === 'POST' && p.includes('/interrupt')) {
+        return { ok: true, json: { data: { interrupted: true } } }
       }
       if (method === 'GET' && p.includes('/message')) {
         if (!promptSubmittedAt) return { ok: true, json: { data: [] } }
@@ -419,6 +428,7 @@ async function testSpeechCleanup() {
     Audio: {
       async StartCaptureAsync() {
         captureCount += 1
+        const captureIndex = captureCount
         const listeners = new Set()
         let stopped = false
         const handle = {
@@ -431,7 +441,9 @@ async function testSpeechCleanup() {
         const feed = setInterval(() => {
           if (stopped) { clearInterval(feed); return }
           tick += 1
-          const level = tick > 6 && tick <= 9 ? 0.3 : tick > 9 ? 0.005 : 0.01
+          const level = captureIndex === 1
+            ? (tick > 6 && tick <= 9 ? 0.3 : tick > 9 ? 0.005 : 0.01)
+            : 0.005
           for (const cb of listeners) cb(level)
         }, 30)
         return handle
@@ -455,6 +467,7 @@ async function testSpeechCleanup() {
       },
       async RequestAsync(method, p, body) {
         if (method === 'POST' && p.endsWith('/prompt')) { submittedAt = Date.now(); return { ok: true, json: {} } }
+        if (method === 'POST' && p.includes('/interrupt')) return { ok: true, json: {} }
         if (method === 'GET' && p.includes('/message')) {
           if (!submittedAt) return { ok: true, json: { data: [] } }
           if (Date.now() - submittedAt < 60) return { ok: true, json: { data: [] } }
@@ -511,10 +524,13 @@ async function testTalkbackDraft() {
   const spoken = []
   let submittedAt = 0
   const createdId = 'ses_created_by_talkback'
+  let captureCount = 0
 
   const services = {
     Audio: {
       async StartCaptureAsync() {
+        captureCount += 1
+        const captureIndex = captureCount
         const listeners = new Set()
         let stopped = false
         const handle = {
@@ -527,7 +543,9 @@ async function testTalkbackDraft() {
         const feed = setInterval(() => {
           if (stopped) { clearInterval(feed); return }
           tick += 1
-          const level = tick > 6 && tick <= 9 ? 0.3 : tick > 9 ? 0.005 : 0.01
+          const level = captureIndex === 1
+            ? (tick > 6 && tick <= 9 ? 0.3 : tick > 9 ? 0.005 : 0.01)
+            : 0.005
           for (const cb of listeners) cb(level)
         }, 30)
         return handle
@@ -559,6 +577,7 @@ async function testTalkbackDraft() {
           createdBodies.push(body)
           return { ok: true, json: { data: { id: createdId } } }
         }
+        if (method === 'POST' && p.includes('/interrupt')) return { ok: true, json: {} }
         if (method === 'POST' && p === `/api/session/${createdId}/prompt`) {
           prompts.push(body)
           submittedAt = Date.now()
@@ -635,8 +654,171 @@ async function testTalkbackDraft() {
   console.log('ok - talkback draft creates a session on first utterance')
 }
 
+/* ------------------------------------------------------------------ talkback barge-in */
+
+async function runBargeScenario(mode) {
+  const setup = loadGui('opencode-talkback/gui.js')
+  const toasts = makeToast()
+  const wav = makeFakeWav(0.2)
+  const prompts = []
+  const spoken = []
+  const played = []
+  const transcribeTexts = []
+  let captureCount = 0
+  let transcribeCount = 0
+  let interruptCount = 0
+  let audioStopCount = 0
+  const playResolvers = []
+  const turns = new Map()
+  const bargeText = mode === 'waiting' ? 'tunggu dulu' : 'stop sebentar'
+  const targetBargeCapture = mode === 'waiting' ? 2 : 3
+  let turnCounter = 0
+
+  const allMessages = () => {
+    const messages = []
+    for (const [text, info] of turns) {
+      messages.push({ id: `msg_u_${info.index}`, type: 'user', text, time: { created: info.userCreated } })
+      if (info.reply) {
+        messages.push({
+          id: `msg_a_${info.index}`,
+          type: 'assistant',
+          time: { created: info.userCreated + 5, completed: info.userCreated + 15 },
+          content: [{ type: 'text', text: info.reply }],
+        })
+      }
+    }
+    return messages.sort((a, b) => b.time.created - a.time.created)
+  }
+
+  const services = {
+    Audio: {
+      async StartCaptureAsync() {
+        captureCount += 1
+        const captureIndex = captureCount
+        const listeners = new Set()
+        let stopped = false
+        const handle = {
+          Recording: () => !stopped,
+          Level: { Connect(cb) { listeners.add(cb); return { Disconnect() {} } } },
+          Cancel() { stopped = true },
+          async StopAsync() { stopped = true; return wav },
+        }
+        let tick = 0
+        const feed = setInterval(() => {
+          if (stopped) { clearInterval(feed); return }
+          tick += 1
+          const speechCapture = captureIndex === 1 || captureIndex === targetBargeCapture
+          const level = speechCapture
+            ? (tick > 6 && tick <= 20 ? 0.3 : tick > 20 ? 0.005 : 0.01)
+            : 0.005
+          for (const cb of listeners) cb(level)
+        }, 25)
+        return handle
+      },
+      PlayBytesAsync(bytes, mime) {
+        played.push({ mime })
+        return new Promise((resolve) => playResolvers.push(resolve))
+      },
+      Stop() {
+        audioStopCount += 1
+        while (playResolvers.length > 0) {
+          const resolve = playResolvers.shift()
+          resolve(false)
+        }
+      },
+      StopSpeaking() {},
+    },
+    Composer: {
+      Model: () => null,
+      Agent: () => null,
+      Directory: () => 'C:\\work',
+    },
+    Dialog: {},
+    Server: {
+      IsLive: () => true,
+      EncodeUri: encodeURIComponent,
+      async RpcAsync(id, method, input) {
+        if (id === 'tinyasr' && method === 'status') return { ok: true, json: { output: { ready: true } } }
+        if (id === 'tinyasr' && method === 'transcribe') {
+          transcribeCount += 1
+          const text = transcribeCount === 1 ? 'halo' : bargeText
+          transcribeTexts.push(text)
+          return { ok: true, json: { output: { ok: true, text } } }
+        }
+        if (id === 'talkback' && method === 'synthesize') {
+          spoken.push(input.text)
+          return { ok: true, json: { output: { ok: true, mime: 'audio/wav', audioBase64: Buffer.from(wav).toString('base64') } } }
+        }
+        throw new Error(`unexpected rpc ${id}.${method}`)
+      },
+      async RequestAsync(method, p, body) {
+        if (method === 'POST' && p.endsWith('/interrupt?resume=false')) {
+          interruptCount += 1
+          return { ok: true, json: { data: { interrupted: true } } }
+        }
+        if (method === 'POST' && p === '/api/session/ses_test/prompt') {
+          prompts.push(body.text)
+          turnCounter += 1
+          const isFirst = turnCounter === 1
+          const reply = isFirst && mode === 'speaking' ? 'Ini balasan panjang dari asisten.' : null
+          turns.set(body.text, {
+            index: turnCounter,
+            userCreated: Date.now(),
+            reply,
+            idleAt: reply ? Date.now() + 1000 : undefined,
+          })
+          return { ok: true, json: { data: { id: `inbox_${turnCounter}` } } }
+        }
+        if (method === 'GET' && p.includes('/message')) {
+          return { ok: true, json: { data: allMessages() } }
+        }
+        if (method === 'GET' && /\/api\/session\/[^/]+$/.test(p)) {
+          let idle
+          for (const info of turns.values()) {
+            if (typeof info.idleAt === 'number' && (idle === undefined || info.idleAt > idle)) idle = info.idleAt
+          }
+          return { ok: true, json: { data: { time: { created: 0, idle }, outcome: idle !== undefined ? 'succeeded' : undefined } } }
+        }
+        throw new Error(`unexpected request ${method} ${p}`)
+      },
+    },
+    Sessions: { Routed: () => ({ id: 'ses_test' }) },
+    Store: makeStore({}),
+    Tabs: { Open: () => 'tab' },
+    Toast: toasts,
+    App: { Announce() {} },
+  }
+  const { ctx, slots } = makeWindowContext(services)
+  setup(ctx)
+  const view = { Memo: (_key, _version, build) => build(), Handler: (fn) => fn }
+  const button = () => slots[0].render(view, { sessionId: 'ses_test' })
+
+  await button().onPress()
+  const deadline = Date.now() + 9000
+  while (prompts.length < 2 && Date.now() < deadline) await sleep(80)
+
+  assert.equal(prompts[0], 'halo')
+  assert.equal(prompts[1], bargeText, `barge-in while ${mode} should submit the new utterance: ${JSON.stringify({ prompts, captureCount, transcribeCount, transcribeTexts, spoken, played: played.length, interruptCount, audioStopCount, toasts: toasts.toasts })}`)
+  assert.ok(interruptCount >= 1, 'barge-in should interrupt the agent session')
+  if (mode === 'speaking') {
+    assert.ok(played.length >= 1, 'speaking should have started playing audio before barge-in')
+    assert.ok(audioStopCount >= 1, 'barge-in should stop ongoing audio playback')
+  } else {
+    assert.equal(played.length, 0, 'no reply playback should have started while waiting')
+  }
+  assert.ok(transcribeTexts.includes(bargeText))
+  assert.ok(!toasts.toasts.some((t) => t.type === 'error'), `unexpected error toasts: ${JSON.stringify(toasts.toasts)}`)
+
+  await button().onPress()
+  await sleep(120)
+  assert.equal(button().pressed, false)
+  console.log(`ok - talkback barge-in while ${mode}`)
+}
+
 await testTinyAsrGui()
 await testTalkbackGui()
 await testSpeechCleanup()
 await testTalkbackDraft()
+await runBargeScenario('waiting')
+await runBargeScenario('speaking')
 console.log('all GUI smoke tests passed')

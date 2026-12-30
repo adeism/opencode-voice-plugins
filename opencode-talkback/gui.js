@@ -5,10 +5,12 @@
 //   1. records the microphone and stops by itself after ~1.2 s of silence,
 //   2. transcribes with the local TinyASR plugin RPC (`tinyasr`),
 //   3. submits the transcript to the session (queued while the agent is busy),
-//   4. waits for the finalized assistant reply,
-//   5. speaks the reply with the Windows Indonesian voice via the `talkback` RPC
-//      (Microsoft Andika through WinRT) and the host Audio service,
-//   6. listens again. Click Talkback again to stop at any time.
+//   4. waits for the finalized assistant reply while listening for a barge-in utterance,
+//   5. speaks the reply through the local `talkback` RPC (Pocket TTS Indonesian, or the
+//      Windows Andika fallback) and the host Audio service while still listening for barge-in,
+//   6. listens again. Speaking while the agent writes or Talkback speaks interrupts the
+//      turn (Audio.Stop + session interrupt) and submits the new utterance as the next turn.
+//      Click Talkback again to stop at any time.
 //
 // Ported from the DSH plugin `dsh-talkback` (MIT).
 
@@ -238,106 +240,209 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     /**
-     * Record one utterance, auto-stopping on silence. Returns the transcript or null when
-     * no speech was heard. Throws on microphone/speech errors.
+     * Start recording one utterance with adaptive VAD, auto-stopping on silence.
+     * Resolves to { type: "speech", text } | { type: "silence" } | { type: "cancelled" }.
+     * `cancel()` stops capture without ending the Talkback loop (used for barge-in monitors).
      */
-    async function listenOnce(run) {
-        setPhase("listening");
-        const handle = await Audio.StartCaptureAsync({
-            deviceId: currentMic(),
-            sampleRate: 16000,
-            channels: 1,
-            format: "wav",
-            maxSeconds: 30,
-        });
-        if (!handle) {
-            const error = new Error("Microphone capture is unavailable. Check Windows microphone privacy/access settings.");
-            error.fatal = true;
-            throw error;
-        }
-        capture = handle;
-
-        let lastLevel = 0;
-        let lastLevelAt = 0;
-        let connection = null;
-        try {
-            connection = handle.Level.Connect((level) => {
-                lastLevel = typeof level === "number" && Number.isFinite(level) ? Math.max(0, Math.min(1, level)) : 0;
-                lastLevelAt = Date.now();
-            });
-        } catch {
-            connection = null;
-        }
-
-        const startedAt = Date.now();
-        let noiseAvg = 0;
-        let calibration = 0;
-        let hasSpeech = false;
-        let lastLoud = startedAt;
-        let stopped = false;
-
-        try {
-            while (isCurrent(run)) {
-                await task.wait(0.08);
-                if (!isCurrent(run)) break;
-                const now = Date.now();
-                // If the host throttles the level signal to changes only, a stale reading means silence.
-                const level = now - lastLevelAt > 450 ? 0 : lastLevel;
-                if (!hasSpeech) {
-                    if (calibration < 6) {
-                        noiseAvg = (noiseAvg * calibration + level) / (calibration + 1);
-                        calibration += 1;
-                    } else {
-                        noiseAvg = noiseAvg * 0.97 + level * 0.03;
-                    }
-                }
-                const threshold = Math.min(0.09, Math.max(0.015, noiseAvg * 2.2 + 0.008));
-                if (debugFlag.Get()) {
-                    setDebug(`rms ${level.toFixed(3)} thr ${threshold.toFixed(3)}${hasSpeech ? " speech" : ""}`);
-                }
-                if (level > threshold) {
-                    hasSpeech = true;
-                    lastLoud = now;
-                }
-                if (hasSpeech && now - lastLoud > SILENCE_MS) break;
-                if (hasSpeech && now - startedAt > MAX_UTTERANCE_MS) break;
-                if (!hasSpeech && now - startedAt > WAIT_FOR_SPEECH_MS) break;
-                if (now - startedAt > 29500) break;
+    function startListener(run, options = {}) {
+        const normal = options.normal === true;
+        const thresholdScale = typeof options.thresholdScale === "number" && options.thresholdScale > 0 ? options.thresholdScale : 1;
+        const confirmFrames = Math.max(1, Number.isInteger(options.confirmFrames) ? options.confirmFrames : 1);
+        let cancelled = false;
+        let handle = null;
+        let stopRequested = false;
+        const cancel = () => {
+            cancelled = true;
+            if (handle && !stopRequested) {
+                try { handle.Cancel(); } catch { /* already stopped */ }
             }
+        };
+        const alive = () => isCurrent(run) && !cancelled;
 
-            if (connection) {
-                try { connection.Disconnect(); } catch { /* already disconnected */ }
+        const promise = (async () => {
+            if (normal) setPhase("listening");
+            const opened = await Audio.StartCaptureAsync({
+                deviceId: currentMic(),
+                sampleRate: 16000,
+                channels: 1,
+                format: "wav",
+                maxSeconds: 30,
+            });
+            handle = opened;
+            if (!handle) {
+                const error = new Error("Microphone capture is unavailable. Check Windows microphone privacy/access settings.");
+                error.fatal = true;
+                throw error;
+            }
+            if (!alive()) {
+                try { handle.Cancel(); } catch { /* already stopped */ }
+                return { type: "cancelled" };
+            }
+            capture = handle;
+
+            let lastLevel = 0;
+            let lastLevelAt = 0;
+            let connection = null;
+            try {
+                connection = handle.Level.Connect((level) => {
+                    lastLevel = typeof level === "number" && Number.isFinite(level) ? Math.max(0, Math.min(1, level)) : 0;
+                    lastLevelAt = Date.now();
+                });
+            } catch {
                 connection = null;
             }
 
-            if (!isCurrent(run)) {
-                try { handle.Cancel(); } catch { /* already stopped */ }
-                return null;
-            }
+            const startedAt = Date.now();
+            let noiseAvg = 0;
+            let calibration = 0;
+            let hasSpeech = false;
+            let loudFrames = 0;
+            let lastLoud = startedAt;
 
-            if (!hasSpeech) {
+            try {
+                while (alive()) {
+                    await task.wait(0.08);
+                    if (!alive()) break;
+                    const now = Date.now();
+                    // If the host throttles the level signal to changes only, a stale reading means silence.
+                    const level = now - lastLevelAt > 450 ? 0 : lastLevel;
+                    if (!hasSpeech) {
+                        if (calibration < 6) {
+                            noiseAvg = (noiseAvg * calibration + level) / (calibration + 1);
+                            calibration += 1;
+                        } else {
+                            noiseAvg = noiseAvg * 0.97 + level * 0.03;
+                        }
+                    }
+                    const baseThreshold = Math.min(0.09, Math.max(0.015, noiseAvg * 2.2 + 0.008));
+                    const threshold = Math.min(0.25, baseThreshold * thresholdScale);
+                    if (debugFlag.Get()) {
+                        setDebug(`rms ${level.toFixed(3)} thr ${threshold.toFixed(3)}${hasSpeech ? " speech" : ""}`);
+                    }
+                    if (level > threshold) {
+                        loudFrames += 1;
+                        lastLoud = now;
+                        if (loudFrames >= confirmFrames) hasSpeech = true;
+                    } else {
+                        loudFrames = 0;
+                    }
+                    if (hasSpeech && now - lastLoud > SILENCE_MS) break;
+                    if (hasSpeech && now - startedAt > MAX_UTTERANCE_MS) break;
+                    if (!hasSpeech && now - startedAt > WAIT_FOR_SPEECH_MS) break;
+                    if (now - startedAt > 29500) break;
+                }
+
+                if (connection) {
+                    try { connection.Disconnect(); } catch { /* already disconnected */ }
+                    connection = null;
+                }
+
+                if (!alive()) {
+                    if (!stopRequested) {
+                        try { handle.Cancel(); } catch { /* already stopped */ }
+                    }
+                    return { type: "cancelled" };
+                }
+
+                if (!hasSpeech) {
+                    stopRequested = true;
+                    try { handle.Cancel(); } catch { /* already stopped */ }
+                    return { type: "silence" };
+                }
+
+                if (normal) setPhase("transcribing");
+                const bytes = await handle.StopAsync();
+                stopRequested = true;
+                if (!alive()) return { type: "cancelled" };
+                if (!bytes || bytes.length < 1000) return { type: "silence" };
+                const text = await transcribe(bytes, run);
+                if (!alive()) return { type: "cancelled" };
+                if (!text) return { type: "silence" };
+                return { type: "speech", text };
+            } catch (error) {
+                if (!stopRequested) {
+                    try { handle.Cancel(); } catch { /* already stopped */ }
+                }
+                throw error;
+            } finally {
+                if (connection) {
+                    try { connection.Disconnect(); } catch { /* already stopped */ }
+                }
+                if (capture === handle) capture = null;
+            }
+        })();
+        return { promise, cancel };
+    }
+
+    /**
+     * Keep listening for a barge-in utterance while the agent writes or Talkback speaks.
+     * Silence windows simply restart monitoring until canceled or speech arrives.
+     */
+    function startMonitor(run, options = {}) {
+        let stopped = false;
+        let current = null;
+        const promise = (async () => {
+            while (isCurrent(run) && !stopped) {
+                const listener = startListener(run, { ...options, normal: false });
+                current = listener;
+                let result;
+                try {
+                    result = await listener.promise;
+                } catch (error) {
+                    current = null;
+                    if (stopped || !isCurrent(run)) return { type: "cancelled" };
+                    return { type: "error", error };
+                }
+                current = null;
+                if (stopped || !isCurrent(run)) return { type: "cancelled" };
+                if (result.type === "speech") return result;
+                // silence or a stale cancel: restart until the monitor itself is canceled.
+            }
+            return { type: "cancelled" };
+        })();
+        return {
+            promise,
+            cancel() {
                 stopped = true;
-                try { handle.Cancel(); } catch { /* already stopped */ }
-                return null;
-            }
+                if (current) {
+                    try { current.cancel(); } catch { /* already stopped */ }
+                }
+            },
+        };
+    }
 
-            setPhase("transcribing");
-            const bytes = await handle.StopAsync();
-            stopped = true;
-            if (!isCurrent(run)) return null;
-            if (!bytes || bytes.length < 1000) return null;
-            return await transcribe(bytes, run);
-        } catch (error) {
-            if (!stopped) {
-                try { handle.Cancel(); } catch { /* already stopped */ }
-            }
-            throw error;
-        } finally {
-            if (connection) {
-                try { connection.Disconnect(); } catch { /* already stopped */ }
-            }
-            if (capture === handle) capture = null;
-        }
+    /** Race AI work against a barge-in monitor. */
+    function raceWithMonitor(monitor, work) {
+        return new Promise((resolve, reject) => {
+            let settled = false;
+            work.then(
+                (value) => {
+                    if (settled) return;
+                    settled = true;
+                    try { monitor.cancel(); } catch { /* already canceled */ }
+                    resolve({ kind: "work", value });
+                },
+                (error) => {
+                    if (settled) return;
+                    settled = true;
+                    try { monitor.cancel(); } catch { /* already canceled */ }
+                    reject(error);
+                },
+            );
+            monitor.promise.then(
+                (result) => {
+                    if (settled) return;
+                    if (result && result.type === "speech") {
+                        settled = true;
+                        resolve({ kind: "barge", text: result.text });
+                    } else if (result && result.type === "error") {
+                        // Microphone monitor failed; let the AI work finish without barge-in.
+                        if (result.error) showNotice(result.error);
+                    }
+                },
+                () => { /* monitor promise never rejects */ },
+            );
+        });
     }
 
     async function fetchMessages(sessionId) {
@@ -347,39 +452,44 @@ module.exports = plugin.defineWindow((ctx) => {
         return Array.isArray(body.data) ? body.data : Array.isArray(body) ? body : [];
     }
 
-    /**
-     * Send the transcript (queued while busy), wait for the agent's turn to finish,
-     * and return the final assistant reply text.
-     */
-    async function submitAndWait(sessionId, text, run) {
+    function turnAlive(run, token) {
+        return isCurrent(run) && !token.cancelled;
+    }
+
+    /** Send the transcript (queued while busy). Returns the submit timestamp. */
+    async function postPrompt(sessionId, text) {
         const submittedAt = Date.now();
         const res = await Server.RequestAsync("POST", `/api/session/${Server.EncodeUri(sessionId)}/prompt`, {
             text,
             delivery: "queue",
         });
         if (!res.ok) throw new Error(responseError(res));
+        return submittedAt;
+    }
 
+    async function waitForUserMessage(sessionId, text, submittedAt, run, token) {
         const deadline = submittedAt + REPLY_TIMEOUT_MS;
-        let userMessage = null;
-        while (isCurrent(run) && Date.now() < deadline) {
+        while (turnAlive(run, token) && Date.now() < deadline) {
             const messages = await fetchMessages(sessionId);
-            userMessage = messages.find(
+            const found = messages.find(
                 (m) => m && m.type === "user" && typeof m.text === "string" && m.text === text && (m.time ? m.time.created : 0) >= submittedAt - 500,
             );
-            if (userMessage) break;
+            if (found) return found;
             await task.wait(POLL_SECONDS);
         }
-        if (!userMessage) throw new Error("No reply was received in time.");
-        if (!isCurrent(run)) return null;
+        return null;
+    }
 
-        while (isCurrent(run) && Date.now() < deadline) {
+    async function waitForReply(sessionId, userMessage, run, token) {
+        const deadline = Date.now() + REPLY_TIMEOUT_MS;
+        while (turnAlive(run, token) && Date.now() < deadline) {
             const messages = await fetchMessages(sessionId);
             const userIndex = messages.findIndex((m) => m && m.id === userMessage.id);
             if (userIndex >= 0) {
                 const after = messages.slice(0, userIndex); // newest first
                 const withText = after.find((m) => m && m.type === "assistant" && assistantText(m) !== "");
                 const infoRes = await Server.RequestAsync("GET", `/api/session/${Server.EncodeUri(sessionId)}`);
-                if (!isCurrent(run)) return null;
+                if (!turnAlive(run, token)) return null;
                 const info = infoRes.ok ? (infoRes.json && (infoRes.json.data || infoRes.json)) : null;
                 const idleAt = info && info.time ? info.time.idle : undefined;
                 if (typeof idleAt === "number" && idleAt >= userMessage.time.created) {
@@ -391,8 +501,14 @@ module.exports = plugin.defineWindow((ctx) => {
             }
             await task.wait(POLL_SECONDS);
         }
-        if (!isCurrent(run)) return null;
-        throw new Error("No reply was received in time.");
+        return null;
+    }
+
+    function interruptSession(sessionId) {
+        try {
+            const pending = Server.RequestAsync("POST", `/api/session/${Server.EncodeUri(sessionId)}/interrupt?resume=false`);
+            if (pending && typeof pending.catch === "function") pending.catch(() => { /* best effort */ });
+        } catch { /* best effort */ }
     }
 
     async function synthesizeChunk(text) {
@@ -404,7 +520,8 @@ module.exports = plugin.defineWindow((ctx) => {
         return { wav: decodeBase64(out.audioBase64), mime: out.mime || "audio/wav" };
     }
 
-    async function speakReply(replyText, run) {
+    async function speakReply(replyText, run, token) {
+        const alive = () => isCurrent(run) && !(token && token.cancelled);
         const plain = textForSpeech(replyText);
         if (!plain) return;
         // Short chunks keep the CPU Pocket TTS model stable and let the next chunk synthesize
@@ -414,15 +531,15 @@ module.exports = plugin.defineWindow((ctx) => {
         nextPromise.catch(() => {});
         try {
             for (let i = 0; i < chunks.length; i += 1) {
-                if (!isCurrent(run)) return;
+                if (!alive()) return;
                 const current = await nextPromise;
-                if (!isCurrent(run)) return;
+                if (!alive()) return;
                 if (i + 1 < chunks.length) {
                     nextPromise = synthesizeChunk(chunks[i + 1]);
                     nextPromise.catch(() => {});
                 }
                 const played = await Audio.PlayBytesAsync(current.wav, current.mime);
-                if (!isCurrent(run)) return;
+                if (!alive()) return;
                 if (played === false) throw new Error("Audio playback is unavailable.");
             }
         } catch (error) {
@@ -488,22 +605,33 @@ module.exports = plugin.defineWindow((ctx) => {
     async function runLoop(run) {
         const ready = await ensureTinyAsr(run);
         if (!ready || !isCurrent(run)) return;
+        let nextText = null;
+
         while (isCurrent(run)) {
-            let text = null;
-            try {
-                text = await listenOnce(run);
-            } catch (error) {
-                if (!isCurrent(run)) return;
-                showNotice(error);
-                if (error && error.fatal) {
-                    stopAll();
-                    return;
+            let text = nextText;
+            nextText = null;
+
+            if (!text) {
+                let listened;
+                try {
+                    const listener = startListener(run, { normal: true });
+                    listened = await listener.promise;
+                } catch (error) {
+                    if (!isCurrent(run)) return;
+                    showNotice(error);
+                    if (error && error.fatal) {
+                        stopAll();
+                        return;
+                    }
+                    setPhase("cooldown");
+                    await task.wait(1.0);
+                    continue;
                 }
-                setPhase("cooldown");
-                await task.wait(1.0);
-                continue;
+                if (!isCurrent(run)) return;
+                if (listened.type === "cancelled") return;
+                if (listened.type !== "speech") continue;
+                text = listened.text;
             }
-            if (!isCurrent(run)) return;
             if (!text) continue;
 
             // Started from a new-session draft: create the session on the first utterance.
@@ -523,10 +651,10 @@ module.exports = plugin.defineWindow((ctx) => {
             }
 
             const sessionId = targetSession;
-            let reply = null;
+            setPhase("waiting");
+            let submittedAt;
             try {
-                setPhase("waiting");
-                reply = await submitAndWait(sessionId, text, run);
+                submittedAt = await postPrompt(sessionId, text);
             } catch (error) {
                 if (!isCurrent(run)) return;
                 showNotice(error);
@@ -535,16 +663,86 @@ module.exports = plugin.defineWindow((ctx) => {
                 continue;
             }
             if (!isCurrent(run)) return;
-            if (!reply) continue;
 
+            // Wait for the reply while listening for a barge-in utterance.
+            const turnToken = { cancelled: false };
+            const waitWork = (async () => {
+                const userMessage = await waitForUserMessage(sessionId, text, submittedAt, run, turnToken);
+                if (!turnAlive(run, turnToken)) return { status: "cancelled" };
+                if (!userMessage) throw new Error("No reply was received in time.");
+                const reply = await waitForReply(sessionId, userMessage, run, turnToken);
+                if (!turnAlive(run, turnToken)) return { status: "cancelled" };
+                if (!reply) throw new Error("No reply was received in time.");
+                return { status: "reply", text: reply };
+            })();
+            const waitMonitor = startMonitor(run, { thresholdScale: 1.2, confirmFrames: 2 });
+            let raced;
             try {
-                setPhase("speaking");
-                await speakReply(reply, run);
+                raced = await raceWithMonitor(waitMonitor, waitWork);
             } catch (error) {
+                waitMonitor.cancel();
                 if (!isCurrent(run)) return;
                 showNotice(error);
+                setPhase("cooldown");
+                await task.wait(1.0);
+                continue;
             }
-            if (!isCurrent(run)) return;
+            if (!isCurrent(run)) {
+                waitMonitor.cancel();
+                return;
+            }
+
+            if (raced.kind === "barge") {
+                // User interrupted while the agent was still writing.
+                turnToken.cancelled = true;
+                waitMonitor.cancel();
+                interruptSession(sessionId);
+                try { Audio.Stop(); } catch { /* nothing playing */ }
+                nextText = raced.text;
+                await task.wait(0.15);
+                continue;
+            }
+
+            waitMonitor.cancel();
+            const waited = raced.value;
+            if (!waited || waited.status !== "reply" || !waited.text) continue;
+
+            // Speak the reply while still listening for a barge-in utterance.
+            setPhase("speaking");
+            const speakToken = { cancelled: false };
+            const speakWork = (async () => {
+                await speakReply(waited.text, run, speakToken);
+                return { status: "done" };
+            })();
+            const speakMonitor = startMonitor(run, { thresholdScale: 1.5, confirmFrames: 3 });
+            let speakRace;
+            try {
+                speakRace = await raceWithMonitor(speakMonitor, speakWork);
+            } catch (error) {
+                speakMonitor.cancel();
+                if (!isCurrent(run)) return;
+                showNotice(error);
+                setPhase("cooldown");
+                await task.wait(1.0);
+                continue;
+            }
+            if (!isCurrent(run)) {
+                speakMonitor.cancel();
+                return;
+            }
+
+            if (speakRace.kind === "barge") {
+                // User interrupted while Talkback was speaking.
+                speakToken.cancelled = true;
+                speakMonitor.cancel();
+                interruptSession(sessionId);
+                try { Audio.Stop(); } catch { /* nothing playing */ }
+                nextText = speakRace.text;
+                await task.wait(0.15);
+                continue;
+            }
+
+            speakMonitor.cancel();
             setPhase("cooldown");
             await task.wait(0.5);
         }
