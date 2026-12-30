@@ -33,7 +33,9 @@ const POCKET_REQUEST_TIMEOUT_MS = 120000
 
 function loadTtsConfig() {
   try {
-    const parsed = JSON.parse(readFileSync(TTS_CONFIG_FILE, 'utf8'))
+    let raw = readFileSync(TTS_CONFIG_FILE, 'utf8')
+    if (raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1) // strip UTF-8 BOM from PowerShell writes
+    const parsed = JSON.parse(raw)
     return parsed && typeof parsed === 'object' ? parsed : {}
   } catch {
     return {}
@@ -375,8 +377,8 @@ export default {
       options.python,
       process.env.OPENCODE_TTS_PYTHON,
       config.python,
+      path.join(os.homedir(), '.local', 'share', 'opencode', 'voice', 'pocket-tts', 'pocket-venv', 'Scripts', 'python.exe'),
       path.join(os.homedir(), '.local', 'share', 'opencode', 'voice', 'pocket-venv', 'Scripts', 'python.exe'),
-      'D:\\opencode-voice\\pocket-venv\\Scripts\\python.exe',
       '/usr/bin/python3',
       'python3',
     ])

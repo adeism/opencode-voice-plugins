@@ -3,6 +3,10 @@ node_modules/
 target/
 tinyasr-helper/target/
 
+# Python bytecode
+__pycache__/
+*.pyc
+
 # Local test artifacts
 tmp/
 *.log

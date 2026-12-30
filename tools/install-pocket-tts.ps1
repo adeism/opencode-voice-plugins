@@ -1,12 +1,14 @@
 # Installs the local Pocket TTS Indonesian engine used by opencode-talkback.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\install-pocket-tts.ps1
+#   powershell -NoProfile -ExecutionPolicy Bypass -File tools\install-pocket-tts.ps1 -Root D:\opencode-tts
 #
 # Creates a Python venv with CPU PyTorch + pocket-tts + soundfile and writes
 # ~/.local/share/opencode/voice/tts.json. The model weights (~438 MB) download from
-# Hugging Face (anak10thn/pocket-tts-indonesian) on first use.
+# Hugging Face (anak10thn/pocket-tts-indonesian) on first use. Use -Root to place the
+# venv/cache on another drive, or -Gpu for a CUDA PyTorch build (not required).
 param(
-    [string]$Root = $(if (Test-Path 'D:\') { 'D:\opencode-voice' } else { Join-Path $HOME '.local\share\opencode\voice\pocket-tts' }),
+    [string]$Root = (Join-Path $HOME '.local\share\opencode\voice\pocket-tts'),
     [string]$HfHome = '',
     [switch]$Gpu
 )

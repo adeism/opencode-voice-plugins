@@ -10,17 +10,27 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const serviceFile = path.join(os.homedir(), '.config', 'opencode', 'service.json')
+const serviceFiles = [
+  path.join(os.homedir(), '.local', 'state', 'opencode', 'service.json'),
+  path.join(os.homedir(), '.config', 'opencode', 'service.json'),
+]
 let port = process.env.OPENCODE_PORT || 4096
 let password = process.env.OPENCODE_PASSWORD || ''
-try {
-  const service = JSON.parse(fs.readFileSync(serviceFile, 'utf8'))
-  if (service.port) port = service.port
-  if (service.password) password = service.password
-} catch {
-  /* fall back to env / defaults */
+for (const serviceFile of serviceFiles) {
+  try {
+    const service = JSON.parse(fs.readFileSync(serviceFile, 'utf8'))
+    if (service.url) {
+      serviceFiles.foundUrl = service.url
+    }
+    if (service.port) port = service.port
+    else if (service.url) port = new URL(service.url).port
+    if (service.password) password = service.password
+    break
+  } catch {
+    /* try the next location */
+  }
 }
-const base = (process.env.OPENCODE_SERVER || `http://127.0.0.1:${port}`).replace(/\/+$/, '')
+const base = (process.env.OPENCODE_SERVER || serviceFiles.foundUrl || `http://127.0.0.1:${port}`).replace(/\/+$/, '')
 const headers = { 'Content-Type': 'application/json' }
 if (password) headers.Authorization = 'Basic ' + Buffer.from('opencode:' + password).toString('base64')
 

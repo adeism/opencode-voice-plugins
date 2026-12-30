@@ -36,7 +36,7 @@ For Talkback's neural voice, also run once:
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\install-pocket-tts.ps1
 ```
 
-It creates a Python venv (default `D:\opencode-voice\pocket-venv` if drive D: exists, otherwise under `~/.local/share/opencode/voice`), installs CPU PyTorch + `pocket-tts` + `soundfile`, and writes `~/.local/share/opencode/voice/tts.json`. Skip it if you prefer the old Microsoft Andika voice; Talkback automatically falls back to it on Windows.
+It creates a Python venv under `~/.local/share/opencode/voice/pocket-tts/pocket-venv` (pass `-Root D:\some\folder` to place it elsewhere), installs CPU PyTorch + `pocket-tts` + `soundfile`, and writes `~/.local/share/opencode/voice/tts.json`. Skip it if you prefer the old Microsoft Andika voice; Talkback automatically falls back to it on Windows.
 
 Then:
 
@@ -200,5 +200,5 @@ Plugin code, helper CLI, and documentation: MIT (see [LICENSE](LICENSE)). Upstre
 - **Talkback**: tersedia di sesi maupun draft sesi baru. Klik, bicara, berhenti ~1,2 detik → terkirim otomatis, tunggu balasan, balasan dibacakan dengan **Pocket TTS Indonesian** (neural, lokal di CPU; Andika hanya fallback), lalu mendengarkan lagi. Suara yang dipakai: model `anak10thn/pocket-tts-indonesian` (CC-BY-4.0, dilatih pada 502 jam data LEMAS) dengan 4 prompt suara CC0 bawaan (`v0`–`v3`, atur di `~/.local/share/opencode/voice/tts.json`). Klik lagi untuk berhenti. Gunakan headphone. Saat agen sibuk, pesan diantrikan (`queue`) dan tombol menampilkan **Thinking…**. Jika dimulai dari draft sesi baru, sesi baru dibuat otomatis saat ucapan pertama berhasil dikenali (memakai folder, model, dan agent draft tersebut) lalu tab sesi baru dibuka.
 - Perintah palette: **Voice input: Prepare TinyASR model**, **Voice input: Choose microphone**, **Talkback: Choose microphone**, **Talkback: Toggle diagnostic overlay**, dan toggle masing-masing.
 - Tidak ada rekaman yang keluar dari komputer. Akses jaringan hanya untuk unduhan model TinyASR (±34 MB) dan model Pocket TTS Indonesian (±438 MB, sekali saja). TTS berjalan lokal di CPU; Andika bawaan Windows hanya fallback.
-- Di PC ini Pocket TTS sudah terpasang di `D:\opencode-voice\pocket-venv` (model cache `D:\opencode-voice\hf-cache`) dan dikonfigurasi lewat `C:\Users\MSI\.local\share\opencode\voice\tts.json`. Di mesin lain jalankan `tools\install-pocket-tts.ps1`.
+- Instalasi standar Pocket TTS: jalankan `powershell -NoProfile -ExecutionPolicy Bypass -File tools\install-pocket-tts.ps1` (tambahkan `-Root D:\folder` jika ingin venv/model di drive lain). Script menulis konfigurasi ke `~/.local/share/opencode/voice/tts.json`; Talkback otomatis memakainya setelah plugin di-reload.
 - Jika tombol belum muncul: pastikan folder plugin ada di `%USERPROFILE%\.config\opencode\plugins`, restart OpenCode Desktop, dan setujui plugin di Settings → Extensions → Plugins.
